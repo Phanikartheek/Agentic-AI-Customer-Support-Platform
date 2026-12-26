@@ -1,0 +1,60 @@
+"""Environment-based application configuration."""
+
+from functools import lru_cache
+from typing import Annotated
+
+from pydantic import Field, field_validator, model_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Application settings loaded from environment variables and optional .env file."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    app_name: str = Field(default="SupportIQ", min_length=1, max_length=100)
+    app_env: str = Field(default="local", pattern="^(local|dev|staging|production|test)$")
+    app_version: str = Field(default="0.1.0", min_length=1, max_length=32)
+    app_debug: bool = Field(default=False)
+    app_port: int = Field(default=8000, ge=1, le=65535)
+    log_level: str = Field(default="INFO", pattern="^(DEBUG|INFO|WARNING|ERROR|CRITICAL)$")
+    cors_origins: Annotated[list[str], NoDecode] = Field(
+        default_factory=lambda: ["http://localhost:5173", "http://127.0.0.1:5173"]
+    )
+
+    @field_validator("log_level", mode="before")
+    @classmethod
+    def normalize_log_level(cls, value: str) -> str:
+        if isinstance(value, str):
+            return value.upper().strip()
+        return value
+
+    @field_validator("cors_origins", mode="before")
+    @classmethod
+    def parse_cors_origins(cls, value: str | list[str]) -> list[str]:
+        if isinstance(value, str):
+            origins = [origin.strip() for origin in value.split(",") if origin.strip()]
+        else:
+            origins = [origin.strip() for origin in value if origin.strip()]
+
+        if "*" in origins:
+            raise ValueError("Wildcard '*' CORS origin is not permitted.")
+        return origins
+
+    @model_validator(mode="after")
+    def validate_production_safety(self) -> "Settings":
+        """Prevent startup when debug mode is enabled in production."""
+        if self.app_env == "production" and self.app_debug:
+            raise ValueError("APP_DEBUG must be false when APP_ENV is 'production'.")
+        return self
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Return cached application settings instance."""
+    return Settings()
