@@ -1,0 +1,38 @@
+"""Tests for environment-based configuration loading and validation."""
+
+import pytest
+from app.core.config import Settings
+from pydantic import ValidationError
+
+
+def test_default_settings_disable_debug_and_restrict_cors() -> None:
+    """Verify safe defaults: debug is False and CORS does not use wildcard '*'."""
+    settings = Settings(_env_file=None)
+    assert settings.app_name == "SupportIQ"
+    assert settings.app_env == "local"
+    assert settings.app_version == "0.1.0"
+    assert settings.app_debug is False
+    assert "*" not in settings.cors_origins
+    assert "http://localhost:5173" in settings.cors_origins
+
+
+def test_settings_load_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify environment variables override default configuration values."""
+    monkeypatch.setenv("APP_NAME", "SupportIQ-Test")
+    monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("APP_VERSION", "0.2.0")
+    monkeypatch.setenv("LOG_LEVEL", "warning")
+    monkeypatch.setenv("CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000")
+
+    settings = Settings(_env_file=None)
+    assert settings.app_name == "SupportIQ-Test"
+    assert settings.app_env == "test"
+    assert settings.app_version == "0.2.0"
+    assert settings.log_level == "WARNING"
+    assert settings.cors_origins == ["http://localhost:3000", "http://127.0.0.1:3000"]
+
+
+def test_wildcard_cors_is_rejected() -> None:
+    """Verify unrestricted wildcard '*' CORS configuration is rejected."""
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, cors_origins=["*"])

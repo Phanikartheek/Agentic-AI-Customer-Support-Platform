@@ -1,6 +1,6 @@
 # SupportIQ — Agentic AI Customer Support Platform
 
-> **Project Status:** **Module 1 Complete (Planning & Architecture Only)** — No application code, database, or infrastructure has been implemented yet.  
+> **Project Status:** **Module 2.1 Complete (Backend Foundation)** — FastAPI application factory, Pydantic Settings, structured JSON logging, request ID middleware, safe error handling, and health endpoints implemented. Database, Auth, AI, and Frontend modules are not yet implemented.
 > **Fictional Business Context:** ShopEase E-Commerce (10,000 fictional daily support requests; MVP demo scoped to **10 simulated concurrent users** on free-tier infrastructure using **100% synthetic data**).
 
 ---
@@ -21,7 +21,7 @@ SupportIQ is an end-to-end AI engineering portfolio project demonstrating how to
 
 ## Planned Technology Stack
 
-- **Backend:** Python 3.11, FastAPI, Pydantic, SQLAlchemy, Alembic
+- **Backend:** Python 3.13 (tested on 3.13.13; Module 1 docs initially referenced 3.11), FastAPI, Uvicorn, Pydantic v2, Pydantic Settings, SQLAlchemy *(Module 2.2+)*, Alembic *(Module 2.2+)*
 - **Database:** PostgreSQL 16 + `pgvector`
 - **AI Layer:** Google Gemini Free API (primary), OpenRouter free models (fallback), `gemini-embedding-001`, LangGraph, CPU Cross-Encoder Reranker
 - **Frontend:** React, TypeScript, Tailwind CSS
@@ -49,3 +49,30 @@ SupportIQ is an end-to-end AI engineering portfolio project demonstrating how to
 | [ROADMAP.md](./docs/ROADMAP.md) | 10-module self-paced implementation plan |
 | [LEARNING_GUIDE.md](./docs/LEARNING_GUIDE.md) | Beginner-friendly explanations & interview prep |
 | [PROGRESS.md](./PROGRESS.md) | Current module status, completed/pending tasks, next step |
+
+---
+
+## Local Backend Setup & Verification (Windows PowerShell)
+
+```powershell
+# 1. Create virtual environment (if not already created)
+python -m venv .venv
+
+# 2. Install runtime and development dependencies
+.\.venv\Scripts\python.exe -m pip install -r backend\requirements-dev.txt
+.\.venv\Scripts\python.exe -m pip check
+
+# 3. Run automated tests and Ruff checks
+.\.venv\Scripts\python.exe -m pytest -v backend\tests -c backend\pyproject.toml
+.\.venv\Scripts\ruff.exe check backend --config backend\pyproject.toml
+.\.venv\Scripts\ruff.exe format --check backend --config backend\pyproject.toml
+
+# 4. Run the FastAPI server locally
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000
+```
+
+Local endpoints:
+- `http://127.0.0.1:8000/health`
+- `http://127.0.0.1:8000/api/v1/health`
+- `http://127.0.0.1:8000/docs`
+- `http://127.0.0.1:8000/openapi.json`
