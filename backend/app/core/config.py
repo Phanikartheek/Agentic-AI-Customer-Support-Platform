@@ -3,7 +3,7 @@
 from functools import lru_cache
 from typing import Annotated
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
@@ -45,6 +45,13 @@ class Settings(BaseSettings):
         if "*" in origins:
             raise ValueError("Wildcard '*' CORS origin is not permitted.")
         return origins
+
+    @model_validator(mode="after")
+    def validate_production_safety(self) -> "Settings":
+        """Prevent startup when debug mode is enabled in production."""
+        if self.app_env == "production" and self.app_debug:
+            raise ValueError("APP_DEBUG must be false when APP_ENV is 'production'.")
+        return self
 
 
 @lru_cache

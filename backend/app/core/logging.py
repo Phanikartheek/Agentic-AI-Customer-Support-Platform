@@ -1,8 +1,9 @@
-"""Structured JSON logging configuration without sensitive data exposure."""
+"""Structured JSON logging configuration with sensitive data redaction."""
 
 import contextvars
 import json
 import logging
+import re
 import sys
 from datetime import UTC, datetime
 from typing import Any
@@ -15,16 +16,31 @@ _SENSITIVE_KEYS = frozenset(
     {"authorization", "cookie", "password", "secret", "token", "api_key", "apikey"}
 )
 
+_BEARER_PATTERN = re.compile(r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9\-._~+/]+=*")
+_KEY_VALUE_SECRET_PATTERN = re.compile(
+    r"(?i)\b(password|passwd|secret|token|api_key|apikey|authorization|cookie)"
+    r"(\s*[=:]\s*)([^\s,;\"'&]+)"
+)
+_KNOWN_KEY_PREFIX_PATTERN = re.compile(r"\b(AIza[0-9A-Za-z\-_]{10,}|sk-[A-Za-z0-9\-_]{10,})\b")
+
+
+def redact_sensitive_text(text: str) -> str:
+    """Redact common secret patterns (tokens, passwords, API keys, cookies) from log text."""
+    redacted = _BEARER_PATTERN.sub(r"\1 [REDACTED]", text)
+    redacted = _KEY_VALUE_SECRET_PATTERN.sub(r"\1\2[REDACTED]", redacted)
+    redacted = _KNOWN_KEY_PREFIX_PATTERN.sub("[REDACTED]", redacted)
+    return redacted
+
 
 class StructuredJsonFormatter(logging.Formatter):
-    """Formats log records as single-line JSON objects with safe metadata."""
+    """Formats log records as single-line JSON objects with safe, redacted metadata."""
 
     def format(self, record: logging.LogRecord) -> str:
         payload: dict[str, Any] = {
             "timestamp": datetime.now(UTC).isoformat(),
             "level": record.levelname,
             "logger": record.name,
-            "message": record.getMessage(),
+            "message": redact_sensitive_text(record.getMessage()),
         }
 
         req_id = getattr(record, "request_id", None) or request_id_ctx.get()
@@ -34,7 +50,7 @@ class StructuredJsonFormatter(logging.Formatter):
         for field in ("method", "path", "status_code", "duration_ms"):
             val = getattr(record, field, None)
             if val is not None and field.lower() not in _SENSITIVE_KEYS:
-                payload[field] = val
+                payload[field] = redact_sensitive_text(val) if isinstance(val, str) else val
 
         return json.dumps(payload, default=str)
 

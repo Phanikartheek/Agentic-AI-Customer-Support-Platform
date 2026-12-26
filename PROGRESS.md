@@ -1,7 +1,7 @@
 # SupportIQ — Project Progress Tracker
 
-> **Current Module:** Module 2.1 — Backend Foundation *(Complete)*
-> **Application Implementation Status:** **Module 2.1 Complete** (FastAPI foundation, config, logging, middleware, exception handling, health endpoints, and unit/API tests). Database, Auth, AI/RAG, Frontend, and Docker remain pending.
+> **Current Module:** Module 2.1.1 — Backend Code Review Corrections *(Complete)*
+> **Application Implementation Status:** **Module 2.1.1 Complete** (FastAPI foundation + code review hardening: shared health builder, secret redaction in logs, HTTPException header preservation, production debug guard, strict `X-Request-ID` validation, `httpx2` migration). Database, Auth, AI/RAG, Frontend, and Docker remain pending.
 
 ---
 
@@ -34,6 +34,14 @@
 - [x] Implemented `GET /health` and `GET /api/v1/health` liveness endpoints
 - [x] Verified 8/8 `pytest` tests, `ruff check`, `ruff format --check`, and live `127.0.0.1:8000` endpoints
 
+## Completed Tasks (Module 2.1.1 — Code Review Corrections)
+- [x] Extracted shared `build_health_response()` helper to eliminate duplicate health response logic
+- [x] Added regex-based secret redaction (`Bearer`, `password`, `token`, `api_key`, `cookie`, `AIza...`, `sk-...`) to structured JSON logging and excluded query strings/headers from request logs
+- [x] Updated `http_exception_handler` to preserve standard HTTP headers (`WWW-Authenticate`, `Allow`, `Retry-After`) alongside `X-Request-ID`
+- [x] Added Pydantic `model_validator` rejecting `APP_ENV=production` with `APP_DEBUG=true`, and verified `/docs`, `/redoc`, `/openapi.json` return `404` in production
+- [x] Restricted incoming `X-Request-ID` to `^[A-Za-z0-9._-]{1,64}$` (replacing invalid/unsafe values with UUID4)
+- [x] Verified Starlette 1.11.2 `TestClient` migration to `httpx2==2.18.2` (`0` warnings, `20/20` pytest passing)
+
 ## Pending Tasks (Modules 2.2–10)
 - [ ] **Module 2.2+:** PostgreSQL + `pgvector`, Alembic migrations, JWT/RBAC auth, and deterministic order/refund/return-window services (`feat/module-2-backend-db`)
 - [ ] **Module 3:** LLM Gateway (Gemini Free + OpenRouter fallback + prompt versioning)
@@ -60,6 +68,7 @@
 - Free-tier LLM APIs cannot sustain ShopEase's fictional 10,000 daily request volume; MVP is sized for **10 simulated concurrent demo users**.
 - OpenRouter uncredited accounts are capped at **50 RPD** (`20 RPM`).
 - No database, authentication, AI/LLM, frontend, or Docker components are implemented yet (`GET /health` reports application liveness only).
+- Log redaction uses pattern matching (`password`, `token`, `api_key`, `cookie`, `Bearer`, `AIza...`, `sk-...`) and omits query strings/headers, but unstructured secrets logged without key/prefix markers cannot be guaranteed 100% caught—developers must avoid logging raw payloads.
 
 ---
 

@@ -16,8 +16,15 @@ def _get_request_id(request: Request) -> str | None:
     return getattr(request.state, "request_id", None)
 
 
-def _error_headers(request_id: str | None) -> dict[str, str]:
-    return {"X-Request-ID": request_id} if request_id else {}
+def _error_headers(
+    request_id: str | None, extra_headers: dict[str, str] | None = None
+) -> dict[str, str]:
+    headers: dict[str, str] = {}
+    if extra_headers:
+        headers.update(extra_headers)
+    if request_id:
+        headers["X-Request-ID"] = request_id
+    return headers
 
 
 def register_exception_handlers(app: FastAPI) -> None:
@@ -38,7 +45,7 @@ def register_exception_handlers(app: FastAPI) -> None:
         return JSONResponse(
             status_code=exc.status_code,
             content=payload.model_dump(),
-            headers=_error_headers(request_id),
+            headers=_error_headers(request_id, dict(exc.headers) if exc.headers else None),
         )
 
     @app.exception_handler(RequestValidationError)

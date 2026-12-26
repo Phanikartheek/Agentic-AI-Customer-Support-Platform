@@ -10,6 +10,15 @@ from app.schemas.health import HealthResponse
 router = APIRouter(tags=["Health"])
 
 
+def build_health_response(settings: Settings) -> HealthResponse:
+    """Construct the shared application liveness response."""
+    return HealthResponse(
+        status="healthy",
+        service=settings.app_name,
+        version=settings.app_version,
+    )
+
+
 @router.get(
     "/health",
     response_model=HealthResponse,
@@ -18,8 +27,4 @@ router = APIRouter(tags=["Health"])
 )
 async def health_check(settings: Annotated[Settings, Depends(get_settings)]) -> HealthResponse:
     """Return application liveness metadata."""
-    return HealthResponse(
-        status="healthy",
-        service=settings.app_name,
-        version=settings.app_version,
-    )
+    return build_health_response(settings)

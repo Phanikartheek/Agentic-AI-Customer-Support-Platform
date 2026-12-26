@@ -4,6 +4,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends
 
+from app.api.health import build_health_response
 from app.core.config import Settings, get_settings
 from app.schemas.health import HealthResponse
 
@@ -18,8 +19,4 @@ router = APIRouter(tags=["Health"])
 )
 async def v1_health_check(settings: Annotated[Settings, Depends(get_settings)]) -> HealthResponse:
     """Return application liveness metadata for API v1."""
-    return HealthResponse(
-        status="healthy",
-        service=settings.app_name,
-        version=settings.app_version,
-    )
+    return build_health_response(settings)

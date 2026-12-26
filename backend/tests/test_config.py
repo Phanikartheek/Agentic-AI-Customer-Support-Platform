@@ -36,3 +36,16 @@ def test_wildcard_cors_is_rejected() -> None:
     """Verify unrestricted wildcard '*' CORS configuration is rejected."""
     with pytest.raises(ValidationError):
         Settings(_env_file=None, cors_origins=["*"])
+
+
+def test_production_with_debug_enabled_is_rejected() -> None:
+    """Verify startup fails when APP_ENV=production and APP_DEBUG=true."""
+    with pytest.raises(ValidationError, match="APP_DEBUG must be false"):
+        Settings(_env_file=None, app_env="production", app_debug=True)
+
+
+def test_valid_production_settings_succeed() -> None:
+    """Verify APP_ENV=production with APP_DEBUG=false is accepted."""
+    settings = Settings(_env_file=None, app_env="production", app_debug=False)
+    assert settings.app_env == "production"
+    assert settings.app_debug is False
