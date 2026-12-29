@@ -11,7 +11,7 @@ class Settings(BaseSettings):
     """Application settings loaded from environment variables and optional .env file."""
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=(".env", "../.env"),
         env_file_encoding="utf-8",
         extra="ignore",
         case_sensitive=False,
@@ -26,6 +26,12 @@ class Settings(BaseSettings):
     cors_origins: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: ["http://localhost:5173", "http://127.0.0.1:5173"]
     )
+    database_url: str | None = Field(default=None, repr=False)
+    db_pool_size: int = Field(default=5, ge=1, le=50)
+    db_max_overflow: int = Field(default=10, ge=0, le=50)
+    db_pool_timeout: int = Field(default=30, ge=1, le=120)
+    db_pool_recycle: int = Field(default=1800, ge=60, le=7200)
+    db_echo: bool = Field(default=False)
 
     @field_validator("log_level", mode="before")
     @classmethod
@@ -45,6 +51,18 @@ class Settings(BaseSettings):
         if "*" in origins:
             raise ValueError("Wildcard '*' CORS origin is not permitted.")
         return origins
+
+    @field_validator("database_url", mode="before")
+    @classmethod
+    def validate_database_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        if not cleaned.startswith("postgresql+asyncpg://"):
+            raise ValueError("DATABASE_URL must use the 'postgresql+asyncpg://' scheme.")
+        return cleaned
 
     @model_validator(mode="after")
     def validate_production_safety(self) -> "Settings":

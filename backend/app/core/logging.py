@@ -22,6 +22,7 @@ _KEY_VALUE_SECRET_PATTERN = re.compile(
     r"(\s*[=:]\s*)([^\s,;\"'&]+)"
 )
 _KNOWN_KEY_PREFIX_PATTERN = re.compile(r"\b(AIza[0-9A-Za-z\-_]{10,}|sk-[A-Za-z0-9\-_]{10,})\b")
+_DSN_CREDENTIALS_PATTERN = re.compile(r"(postgresql(?:\+\w+)?://)([^:\s/]+):([^@\s]+)@")
 
 
 def redact_sensitive_text(text: str) -> str:
@@ -29,6 +30,7 @@ def redact_sensitive_text(text: str) -> str:
     redacted = _BEARER_PATTERN.sub(r"\1 [REDACTED]", text)
     redacted = _KEY_VALUE_SECRET_PATTERN.sub(r"\1\2[REDACTED]", redacted)
     redacted = _KNOWN_KEY_PREFIX_PATTERN.sub("[REDACTED]", redacted)
+    redacted = _DSN_CREDENTIALS_PATTERN.sub(r"\1[REDACTED]:[REDACTED]@", redacted)
     return redacted
 
 
