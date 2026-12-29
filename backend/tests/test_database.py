@@ -1,0 +1,472 @@
+"""Comprehensive PostgreSQL, SQLAlchemy, pgvector, FTS, and Alembic tests."""
+
+import asyncio
+import uuid
+from collections.abc import AsyncGenerator
+from decimal import Decimal
+from pathlib import Path
+
+import app.models  # noqa: F401
+import asyncpg
+import pytest
+import pytest_asyncio
+from alembic import command
+from alembic.config import Config
+from app.core.config import Settings, get_settings
+from app.db.base import Base
+from app.db.session import check_db_health, create_db_engine, create_session_factory
+from app.models import (
+    AIExecutionLog,
+    AuditLog,
+    Conversation,
+    Document,
+    DocumentChunk,
+    Embedding,
+    Feedback,
+    Message,
+    Order,
+    OrderItem,
+    Product,
+    Refund,
+    Role,
+    Ticket,
+    TicketMessage,
+    User,
+)
+from sqlalchemy import func, select, text
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+
+BACKEND_DIR = Path(__file__).resolve().parent.parent
+
+
+def _replace_db_name(dsn: str, new_db: str) -> str:
+    base, _ = dsn.rsplit("/", 1)
+    return f"{base}/{new_db}"
+
+
+def _to_asyncpg_dsn(sqlalchemy_dsn: str) -> str:
+    return sqlalchemy_dsn.replace("postgresql+asyncpg://", "postgresql://", 1)
+
+
+async def _create_disposable_db(admin_dsn: str, db_name: str) -> None:
+    conn = await asyncpg.connect(_to_asyncpg_dsn(admin_dsn))
+    try:
+        await conn.execute(f'DROP DATABASE IF EXISTS "{db_name}" WITH (FORCE)')
+        await conn.execute(f'CREATE DATABASE "{db_name}"')
+    finally:
+        await conn.close()
+
+
+async def _drop_disposable_db(admin_dsn: str, db_name: str) -> None:
+    conn = await asyncpg.connect(_to_asyncpg_dsn(admin_dsn))
+    try:
+        await conn.execute(f'DROP DATABASE IF EXISTS "{db_name}" WITH (FORCE)')
+    finally:
+        await conn.close()
+
+
+def _run_alembic(db_url: str, action: str, target: str = "head") -> None:
+    cfg = Config(str(BACKEND_DIR / "alembic.ini"))
+    cfg.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
+    cfg.set_main_option("sqlalchemy.url", db_url)
+    if action == "upgrade":
+        command.upgrade(cfg, target)
+    elif action == "downgrade":
+        command.downgrade(cfg, target)
+
+
+@pytest_asyncio.fixture(scope="module")
+async def db_engine() -> AsyncGenerator[AsyncEngine]:
+    """Provision an isolated disposable PostgreSQL DB with migrations applied."""
+    settings = get_settings()
+    assert settings.database_url, "DATABASE_URL must be set in .env for database tests."
+
+    test_db_name = "supportiq_test_suite"
+    test_db_url = _replace_db_name(settings.database_url, test_db_name)
+
+    await _create_disposable_db(settings.database_url, test_db_name)
+    await asyncio.to_thread(_run_alembic, test_db_url, "upgrade", "head")
+
+    test_settings = Settings(_env_file=None, database_url=test_db_url, app_env="test")
+    engine = create_db_engine(test_settings)
+    try:
+        yield engine
+    finally:
+        await engine.dispose()
+        await _drop_disposable_db(settings.database_url, test_db_name)
+
+
+@pytest_asyncio.fixture
+async def db_session(db_engine: AsyncEngine) -> AsyncGenerator[AsyncSession]:
+    """Provide an AsyncSession that rolls back after each test."""
+    factory = create_session_factory(db_engine)
+    async with factory() as session:
+        yield session
+        await session.rollback()
+
+
+def test_all_16_models_registered_in_metadata() -> None:
+    """Verify Base.metadata contains all 16 documented tables."""
+    expected = {
+        "roles",
+        "users",
+        "products",
+        "orders",
+        "order_items",
+        "refunds",
+        "conversations",
+        "messages",
+        "tickets",
+        "ticket_messages",
+        "documents",
+        "document_chunks",
+        "embeddings",
+        "feedback",
+        "audit_logs",
+        "ai_execution_logs",
+    }
+    assert expected == set(Base.metadata.tables.keys())
+
+
+@pytest.mark.asyncio
+async def test_database_connection_and_all_16_tables_exist(db_engine: AsyncEngine) -> None:
+    """Verify SELECT 1 health check and presence of all 16 tables + alembic_version."""
+    assert await check_db_health(db_engine) is True
+
+    async with db_engine.connect() as conn:
+        result = await conn.execute(
+            text(
+                "SELECT table_name FROM information_schema.tables "
+                "WHERE table_schema = 'public' AND table_type = 'BASE TABLE'"
+            )
+        )
+        tables = {row[0] for row in result.fetchall()}
+
+    assert "alembic_version" in tables
+    assert set(Base.metadata.tables.keys()).issubset(tables)
+
+
+@pytest.mark.asyncio
+async def test_transaction_commit_and_rollback(db_engine: AsyncEngine) -> None:
+    """Verify committed rows persist and rolled-back rows do not."""
+    factory = create_session_factory(db_engine)
+    committed_role_name = f"role_commit_{uuid.uuid4().hex[:8]}"
+    rolled_back_role_name = f"role_rollback_{uuid.uuid4().hex[:8]}"
+
+    async with factory() as session:
+        session.add(Role(name=committed_role_name, description="Committed"))
+        await session.commit()
+
+    async with factory() as session:
+        session.add(Role(name=rolled_back_role_name, description="Rolled back"))
+        await session.rollback()
+
+    async with factory() as session:
+        res1 = await session.scalar(select(Role).where(Role.name == committed_role_name))
+        res2 = await session.scalar(select(Role).where(Role.name == rolled_back_role_name))
+        assert res1 is not None
+        assert res2 is None
+        await session.delete(res1)
+        await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_constraints_reject_invalid_data(db_session: AsyncSession) -> None:
+    """Verify unique, FK, NOT NULL, and CHECK constraints reject invalid records."""
+    role = Role(name=f"cust_{uuid.uuid4().hex[:8]}")
+    db_session.add(role)
+    await db_session.flush()
+
+    user = User(
+        role_id=role.id,
+        email=f"user_{uuid.uuid4().hex[:8]}@shopease.synthetic",
+        password_hash="synthetic_hash",
+        full_name="Synthetic User",
+    )
+    db_session.add(user)
+    await db_session.flush()
+
+    # Duplicate email violates unique constraint
+    with pytest.raises(IntegrityError):
+        async with db_session.begin_nested():
+            db_session.add(
+                User(
+                    role_id=role.id,
+                    email=user.email,
+                    password_hash="synthetic_hash",
+                    full_name="Duplicate",
+                )
+            )
+            await db_session.flush()
+
+    # Negative product price violates CHECK (price >= 0)
+    with pytest.raises(IntegrityError):
+        async with db_session.begin_nested():
+            db_session.add(
+                Product(
+                    sku=f"SKU-{uuid.uuid4().hex[:6]}",
+                    name="Bad Price",
+                    category="electronics",
+                    price=Decimal("-5.00"),
+                    is_returnable=True,
+                    stock_qty=1,
+                )
+            )
+            await db_session.flush()
+
+    # Invalid feedback rating violates CHECK (rating IN (-1, 1))
+    conv = Conversation(user_id=user.id, status="active")
+    db_session.add(conv)
+    await db_session.flush()
+    msg = Message(conversation_id=conv.id, sender_type="ai", content="Hello")
+    db_session.add(msg)
+    await db_session.flush()
+
+    with pytest.raises(IntegrityError):
+        async with db_session.begin_nested():
+            db_session.add(Feedback(message_id=msg.id, user_id=user.id, rating=5))
+            await db_session.flush()
+
+
+@pytest.mark.asyncio
+async def test_relationships_ownership_jsonb_and_cascades(db_session: AsyncSession) -> None:
+    """Verify multi-FK relationships, ownership isolation, JSONB fields, and cascades."""
+    cust_role = Role(name=f"customer_{uuid.uuid4().hex[:6]}")
+    agent_role = Role(name=f"agent_{uuid.uuid4().hex[:6]}")
+    db_session.add_all([cust_role, agent_role])
+    await db_session.flush()
+
+    alice = User(
+        role_id=cust_role.id,
+        email=f"alice_{uuid.uuid4().hex[:6]}@shopease.synthetic",
+        password_hash="hash",
+        full_name="Alice Synthetic",
+    )
+    bob = User(
+        role_id=cust_role.id,
+        email=f"bob_{uuid.uuid4().hex[:6]}@shopease.synthetic",
+        password_hash="hash",
+        full_name="Bob Synthetic",
+    )
+    agent = User(
+        role_id=agent_role.id,
+        email=f"agent_{uuid.uuid4().hex[:6]}@shopease.synthetic",
+        password_hash="hash",
+        full_name="Priya Synthetic",
+    )
+    db_session.add_all([alice, bob, agent])
+    await db_session.flush()
+
+    product = Product(
+        sku=f"SKU-{uuid.uuid4().hex[:6]}",
+        name="Wireless Headphones",
+        category="electronics",
+        price=Decimal("99.99"),
+        is_returnable=True,
+        specs_json={"battery_hours": 30, "bluetooth": "5.3"},
+        stock_qty=10,
+    )
+    db_session.add(product)
+    await db_session.flush()
+
+    alice_order = Order(
+        order_number=f"ORD-{uuid.uuid4().hex[:6]}",
+        user_id=alice.id,
+        status="delivered",
+        total_amount=Decimal("99.99"),
+    )
+    db_session.add(alice_order)
+    await db_session.flush()
+
+    item = OrderItem(
+        order_id=alice_order.id,
+        product_id=product.id,
+        quantity=1,
+        unit_price=Decimal("99.99"),
+        category_snapshot="electronics",
+    )
+    refund = Refund(
+        refund_number=f"REF-{uuid.uuid4().hex[:6]}",
+        order_id=alice_order.id,
+        user_id=alice.id,
+        amount=Decimal("99.99"),
+        status="approved",
+        approved_by_agent_id=agent.id,
+    )
+    conv = Conversation(user_id=alice.id, status="escalated")
+    db_session.add_all([item, refund, conv])
+    await db_session.flush()
+
+    msg = Message(
+        conversation_id=conv.id,
+        sender_type="ai",
+        content="Escalating to agent.",
+        citations_json=[{"doc": "return_policy", "chunk": 0}],
+    )
+    ticket = Ticket(
+        ticket_number=f"TKT-{uuid.uuid4().hex[:6]}",
+        conversation_id=conv.id,
+        user_id=alice.id,
+        assigned_agent_id=agent.id,
+        order_id=alice_order.id,
+        category="complaints",
+        escalation_reason="damaged_product",
+        ai_summary="Customer reported damaged headphones.",
+        status="open",
+    )
+    db_session.add_all([msg, ticket])
+    await db_session.flush()
+
+    t_msg = TicketMessage(
+        ticket_id=ticket.id,
+        sender_id=agent.id,
+        sender_role="agent",
+        content="Reviewing your case.",
+    )
+    audit = AuditLog(
+        actor_user_id=alice.id,
+        action="order.view",
+        resource_type="order",
+        resource_id=alice_order.order_number,
+        outcome="success",
+        details_json={"source": "chat"},
+    )
+    ai_log = AIExecutionLog(
+        conversation_id=conv.id,
+        prompt_version="v1.0",
+        provider="gemini",
+        model_id="gemini-2.0-flash",
+        latency_ms=420,
+        validation_passed=True,
+        escalated=True,
+    )
+    db_session.add_all([t_msg, audit, ai_log])
+    await db_session.flush()
+
+    # Customer ownership isolation check: Bob cannot query Alice's order when scoped by user_id
+    bob_lookup = await db_session.scalar(
+        select(Order).where(Order.order_number == alice_order.order_number, Order.user_id == bob.id)
+    )
+    assert bob_lookup is None
+
+    # JSONB verification
+    loaded_product = await db_session.scalar(select(Product).where(Product.id == product.id))
+    assert loaded_product is not None
+    assert loaded_product.specs_json == {"battery_hours": 30, "bluetooth": "5.3"}
+
+    # Cascade delete verification: deleting Order cascades to OrderItem
+    await db_session.delete(refund)
+    await db_session.delete(ticket)
+    await db_session.flush()
+    await db_session.delete(alice_order)
+    await db_session.flush()
+
+    remaining_item = await db_session.scalar(select(OrderItem).where(OrderItem.id == item.id))
+    assert remaining_item is None
+
+
+@pytest.mark.asyncio
+async def test_pgvector_similarity_and_full_text_search(db_session: AsyncSession) -> None:
+    """Verify pgvector insertion, cosine similarity search, and GIN full-text search."""
+    role = Role(name=f"admin_{uuid.uuid4().hex[:6]}")
+    db_session.add(role)
+    await db_session.flush()
+
+    admin = User(
+        role_id=role.id,
+        email=f"admin_{uuid.uuid4().hex[:6]}@shopease.synthetic",
+        password_hash="hash",
+        full_name="Admin",
+    )
+    db_session.add(admin)
+    await db_session.flush()
+
+    doc = Document(
+        title="ShopEase Return Policy",
+        doc_type="return_policy",
+        uploaded_by=admin.id,
+    )
+    db_session.add(doc)
+    await db_session.flush()
+
+    chunk_elec = DocumentChunk(
+        document_id=doc.id,
+        chunk_index=0,
+        content="Electronics items must be returned within 7 days of delivery.",
+        token_count=11,
+        metadata_json={"category": "electronics"},
+    )
+    chunk_cloth = DocumentChunk(
+        document_id=doc.id,
+        chunk_index=1,
+        content="Clothing and footwear have a 14 day return window.",
+        token_count=10,
+        metadata_json={"category": "clothing"},
+    )
+    db_session.add_all([chunk_elec, chunk_cloth])
+    await db_session.flush()
+
+    vec_elec = [1.0] + [0.0] * 767
+    vec_cloth = [0.0, 1.0] + [0.0] * 766
+    db_session.add_all(
+        [
+            Embedding(chunk_id=chunk_elec.id, model_name="synthetic-test", embedding=vec_elec),
+            Embedding(chunk_id=chunk_cloth.id, model_name="synthetic-test", embedding=vec_cloth),
+        ]
+    )
+    await db_session.flush()
+
+    # Vector cosine similarity search
+    query_vec = [0.95, 0.05] + [0.0] * 766
+    nearest = (
+        await db_session.execute(
+            select(Embedding.chunk_id, Embedding.embedding.cosine_distance(query_vec).label("dist"))
+            .order_by("dist")
+            .limit(1)
+        )
+    ).first()
+    assert nearest is not None
+    assert nearest.chunk_id == chunk_elec.id
+
+    # Full-text search via generated tsvector
+    fts_hits = (
+        await db_session.scalars(
+            select(DocumentChunk).where(
+                DocumentChunk.search_tsv.op("@@")(
+                    func.plainto_tsquery("english", "footwear return")
+                )
+            )
+        )
+    ).all()
+    assert len(fts_hits) == 1
+    assert fts_hits[0].id == chunk_cloth.id
+
+
+@pytest.mark.asyncio
+async def test_alembic_upgrade_downgrade_reupgrade_on_disposable_db() -> None:
+    """Verify full Alembic upgrade -> downgrade -> re-upgrade cycle on an isolated DB."""
+    settings = get_settings()
+    assert settings.database_url
+
+    mig_db = "supportiq_test_mig"
+    mig_url = _replace_db_name(settings.database_url, mig_db)
+    await _create_disposable_db(settings.database_url, mig_db)
+
+    try:
+        await asyncio.to_thread(_run_alembic, mig_url, "upgrade", "head")
+        await asyncio.to_thread(_run_alembic, mig_url, "downgrade", "base")
+        await asyncio.to_thread(_run_alembic, mig_url, "upgrade", "head")
+
+        conn = await asyncpg.connect(_to_asyncpg_dsn(mig_url))
+        try:
+            rows = await conn.fetch(
+                "SELECT table_name FROM information_schema.tables "
+                "WHERE table_schema = 'public' AND table_type = 'BASE TABLE'"
+            )
+            table_names = {r["table_name"] for r in rows}
+            assert set(Base.metadata.tables.keys()).issubset(table_names)
+        finally:
+            await conn.close()
+    finally:
+        await _drop_disposable_db(settings.database_url, mig_db)

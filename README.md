@@ -1,6 +1,6 @@
 # SupportIQ — Agentic AI Customer Support Platform
 
-> **Project Status:** **Module 2.1.1 Complete (Backend Foundation + Code Review Hardening)** — FastAPI application factory, Pydantic Settings with production safety validation, redacted structured JSON logging, validated `X-Request-ID` middleware, safe error handling with standard header preservation, and health endpoints implemented. Database, Auth, AI, and Frontend modules are not yet implemented.
+> **Project Status:** **Module 2.2 Complete (PostgreSQL, pgvector, SQLAlchemy 2.x & Alembic)** — FastAPI foundation, 16 PostgreSQL + `pgvector` ORM models, Alembic migrations, database readiness endpoints (`/health/ready`, `/api/v1/health/ready`), and 30 passing automated tests. Auth routes, AI/LLM, and Frontend modules remain pending.
 > **Fictional Business Context:** ShopEase E-Commerce (10,000 fictional daily support requests; MVP demo scoped to **10 simulated concurrent users** on free-tier infrastructure using **100% synthetic data**).
 
 ---
@@ -21,7 +21,7 @@ SupportIQ is an end-to-end AI engineering portfolio project demonstrating how to
 
 ## Planned Technology Stack
 
-- **Backend:** Python 3.13 (tested on 3.13.13; Module 1 docs initially referenced 3.11), FastAPI, Uvicorn, Pydantic v2, Pydantic Settings, SQLAlchemy *(Module 2.2+)*, Alembic *(Module 2.2+)*
+- **Backend:** Python 3.13 (tested on 3.13.13), FastAPI, Uvicorn, Pydantic v2, Pydantic Settings, SQLAlchemy 2.1 (asyncpg), Alembic
 - **Database:** PostgreSQL 16 + `pgvector`
 - **AI Layer:** Google Gemini Free API (primary), OpenRouter free models (fallback), `gemini-embedding-001`, LangGraph, CPU Cross-Encoder Reranker
 - **Frontend:** React, TypeScript, Tailwind CSS
@@ -48,6 +48,7 @@ SupportIQ is an end-to-end AI engineering portfolio project demonstrating how to
 | [TECHNICAL_DECISIONS.md](./docs/TECHNICAL_DECISIONS.md) | Architecture & technology trade-off comparisons |
 | [ROADMAP.md](./docs/ROADMAP.md) | 10-module self-paced implementation plan |
 | [LEARNING_GUIDE.md](./docs/LEARNING_GUIDE.md) | Beginner-friendly explanations & interview prep |
+| [MODULE_2_2_DATABASE_SETUP.md](./docs/MODULE_2_2_DATABASE_SETUP.md) | PostgreSQL, pgvector, SQLAlchemy & Alembic setup guide |
 | [PROGRESS.md](./PROGRESS.md) | Current module status, completed/pending tasks, next step |
 
 ---

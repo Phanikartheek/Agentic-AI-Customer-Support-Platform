@@ -1,5 +1,8 @@
 """FastAPI application factory and entrypoint."""
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -9,6 +12,7 @@ from app.core.config import Settings, get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging
 from app.core.middleware import RequestLoggingMiddleware
+from app.db.session import create_db_engine, create_session_factory
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -20,6 +24,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     redoc_url = "/redoc" if app_settings.app_env in {"local", "dev", "test"} else None
     openapi_url = "/openapi.json" if app_settings.app_env in {"local", "dev", "test"} else None
 
+    @asynccontextmanager
+    async def lifespan(fastapi_app: FastAPI) -> AsyncIterator[None]:
+        if app_settings.database_url:
+            engine = create_db_engine(app_settings)
+            fastapi_app.state.db_engine = engine
+            fastapi_app.state.db_session_factory = create_session_factory(engine)
+        else:
+            fastapi_app.state.db_engine = None
+            fastapi_app.state.db_session_factory = None
+        try:
+            yield
+        finally:
+            engine = getattr(fastapi_app.state, "db_engine", None)
+            if engine is not None:
+                await engine.dispose()
+
     app = FastAPI(
         title=app_settings.app_name,
         version=app_settings.app_version,
@@ -27,6 +47,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         docs_url=docs_url,
         redoc_url=redoc_url,
         openapi_url=openapi_url,
+        lifespan=lifespan,
     )
 
     if settings is not None:
