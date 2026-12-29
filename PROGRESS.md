@@ -1,7 +1,7 @@
 # SupportIQ — Project Progress Tracker
 
-> **Current Module:** Module 2.3.2 — RBAC & Resource Ownership Authorization *(Complete)*
-> **Application Implementation Status:** **Module 2.3.2 Complete** (FastAPI foundation, Docker PostgreSQL 16.16 + pgvector 1.0.0, 16 ORM models & Alembic migrations, customer JWT auth endpoints, and centralized RBAC + resource ownership authorization with isolated audit logging). Deterministic commerce business APIs, AI/RAG, Frontend, and full-app Docker Compose remain pending.
+> **Current Module:** Module 2.3.3 Phase A — Synthetic Data Generation & DB Population *(Complete)*
+> **Application Implementation Status:** **Module 2.3.3 Phase A Complete** (FastAPI foundation, Docker PostgreSQL 16.16 + pgvector 1.0.0, 16 ORM models & Alembic migrations, customer JWT auth, centralized RBAC + `order_number`/`refund_number` ownership dependencies, and reproducible `standard` synthetic dataset populated & validated). Deterministic commerce business APIs, AI/RAG, Frontend, and full-app Docker Compose remain pending.
 
 ---
 
@@ -62,10 +62,16 @@
 - [x] Implemented idempotent reference role seeding (`customer`, `agent`, `admin`), owner-scoped queries (including nested resources), and isolated denial audit logging (`backend/app/services/authorization_service.py`, `audit_service.py`)
 - [x] Implemented reusable FastAPI dependencies (`require_roles`, `require_permissions`, `require_customer`, `require_agent_or_admin`, `require_admin`, `require_resource_owner`, `require_owner_or_allowed_roles`)
 - [x] Created [docs/MODULE_2_3_2_RBAC.md](./docs/MODULE_2_3_2_RBAC.md) and verified 53/53 `pytest` tests, `ruff check`, `ruff format --check`, `pip check`, and `alembic check`
+
+## Completed Tasks (Module 2.3.3 Phase A — Synthetic Data & Authorization Polish)
+- [x] Added owner-scoped `order_number`/`refund_number` lookups, strict `require_customer_resource_owner`, and unknown-role denial
+- [x] Implemented `backend/app/seeding/` (`small`, `standard`, `large` profiles, `seed=42`, `Faker("en_IN")`, 13 deterministic demo scenarios, `validators.py`, `backend/scripts/seed_data.py` CLI)
+- [x] Verified `--dry-run`, idempotent `standard` population (`5,000` orders, `12,487` items, `750` refunds, `2,000` conversations, `10,249` messages, `500` tickets, `1,833` ticket messages, `1,000` feedback), and `--validate-only`
+- [x] Created [docs/MODULE_2_3_3_SYNTHETIC_DATA.md](./docs/MODULE_2_3_3_SYNTHETIC_DATA.md) and verified 57/57 `pytest` tests, `ruff check`, `ruff format --check`, `pip check`, and `alembic check`
 - [x] Created [docs/MODULE_2_2_DATABASE_SETUP.md](./docs/MODULE_2_2_DATABASE_SETUP.md)
 
-- **Pending Tasks (Modules 2.3.3–10):**
-- [ ] **Module 2.3.3:** Synthetic data seeding & deterministic order/refund/return-window/ticket business APIs
+- **Pending Tasks (Modules 2.3.3 Phase B – 10):**
+- [ ] **Module 2.3.3 Phase B:** Deterministic order tracking, refund status, return-window eligibility, and ticket business APIs
 - [ ] **Module 3:** LLM Gateway (Gemini Free + OpenRouter fallback + prompt versioning)
 - [ ] **Module 4:** RAG ingestion & `pgvector` retrieval
 - [ ] **Module 5:** Hybrid search (`tsvector` + `pgvector`) & CPU cross-encoder reranking
@@ -95,4 +101,4 @@
 ---
 
 ## Next Implementation Step
-Begin **Module 2.3.3: Synthetic Data Seeding & Deterministic Business Core** by implementing synthetic seed scripts and deterministic order tracking, refund status, return-window eligibility, and ticket APIs protected by Module 2.3.2 RBAC dependencies.
+Begin **Module 2.3.3 Phase B: Deterministic Business Core APIs** by implementing order tracking, refund status, category-override return-window eligibility, and ticket endpoints protected by Module 2.3.2 RBAC dependencies.

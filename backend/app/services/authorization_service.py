@@ -156,6 +156,18 @@ async def get_authorized_resource(
 ) -> Order | Refund | Conversation | Message | Feedback | Ticket | TicketMessage:
     """Load a resource using owner-scoped queries or permitted override roles."""
     role_name = current_user.role.name if current_user.role else ""
+    try:
+        RoleName(role_name)
+    except ValueError:
+        await authorize_roles(
+            current_user,
+            (RoleName.CUSTOMER, RoleName.AGENT, RoleName.ADMIN),
+            session_factory=session_factory,
+            resource_type=resource_type.value,
+            resource_id=str(resource_id),
+            request_id=request_id,
+            ip_address=ip_address,
+        )
     role_override = bool(allowed_roles) and has_role(role_name, allowed_roles)
 
     if resource_type == OwnedResourceType.ORDER:
@@ -308,6 +320,96 @@ async def get_authorized_resource(
             ip_address=ip_address,
         )
 
+    raise HTTPException(
+        status_code=status.HTTP_404_NOT_FOUND,
+        detail="The requested resource was not found.",
+    )
+
+
+async def get_authorized_order_by_number(
+    db: AsyncSession,
+    *,
+    order_number: str,
+    current_user: User,
+    session_factory: async_sessionmaker[AsyncSession] | None = None,
+    request_id: str | None = None,
+    ip_address: str | None = None,
+) -> Order:
+    """Load an Order by order_number strictly scoped to the owning customer."""
+    await authorize_roles(
+        current_user,
+        (RoleName.CUSTOMER,),
+        session_factory=session_factory,
+        resource_type="order",
+        resource_id=order_number,
+        request_id=request_id,
+        ip_address=ip_address,
+    )
+    record = await db.scalar(
+        select(Order).where(
+            Order.order_number == order_number,
+            Order.user_id == current_user.id,
+        )
+    )
+    if record is not None:
+        return record
+    other = await db.scalar(select(Order.id).where(Order.order_number == order_number))
+    if other is not None:
+        await record_isolated_audit_event(
+            session_factory,
+            actor_user_id=current_user.id,
+            action="authz.ownership_denied",
+            resource_type="order",
+            resource_id=order_number,
+            outcome="denied",
+            details_json={"user_role": current_user.role.name, "request_id": request_id},
+            ip_address=ip_address,
+        )
+    raise HTTPException(
+        status_code=status.HTTP_404_NOT_FOUND,
+        detail="The requested resource was not found.",
+    )
+
+
+async def get_authorized_refund_by_number(
+    db: AsyncSession,
+    *,
+    refund_number: str,
+    current_user: User,
+    session_factory: async_sessionmaker[AsyncSession] | None = None,
+    request_id: str | None = None,
+    ip_address: str | None = None,
+) -> Refund:
+    """Load a Refund by refund_number strictly scoped to the owning customer."""
+    await authorize_roles(
+        current_user,
+        (RoleName.CUSTOMER,),
+        session_factory=session_factory,
+        resource_type="refund",
+        resource_id=refund_number,
+        request_id=request_id,
+        ip_address=ip_address,
+    )
+    record = await db.scalar(
+        select(Refund).where(
+            Refund.refund_number == refund_number,
+            Refund.user_id == current_user.id,
+        )
+    )
+    if record is not None:
+        return record
+    other = await db.scalar(select(Refund.id).where(Refund.refund_number == refund_number))
+    if other is not None:
+        await record_isolated_audit_event(
+            session_factory,
+            actor_user_id=current_user.id,
+            action="authz.ownership_denied",
+            resource_type="refund",
+            resource_id=refund_number,
+            outcome="denied",
+            details_json={"user_role": current_user.role.name, "request_id": request_id},
+            ip_address=ip_address,
+        )
     raise HTTPException(
         status_code=status.HTTP_404_NOT_FOUND,
         detail="The requested resource was not found.",

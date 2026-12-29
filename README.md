@@ -1,6 +1,6 @@
 # SupportIQ — Agentic AI Customer Support Platform
 
-> **Project Status:** **Module 2.3.2 Complete (RBAC & Resource Ownership Authorization)** — FastAPI foundation, PostgreSQL 16 + `pgvector` (16 ORM models & Alembic migrations), customer JWT authentication (`/api/v1/auth/*`), and centralized RBAC + owner-scoped authorization dependencies (`customer`, `agent`, `admin`) with isolated audit logging. Commerce business endpoints, AI/LLM, and Frontend remain pending.
+> **Project Status:** **Module 2.3.3 Phase A Complete (Synthetic Data Generation & DB Population)** — FastAPI foundation, PostgreSQL 16 + `pgvector`, customer JWT auth, centralized RBAC + `order_number`/`refund_number` ownership authorization, and reproducible synthetic seeding (`standard` profile populated in `supportiq` dev DB with 1,000+ customers, 5,000 orders, 12,487 order items, 750 refunds, 2,000 conversations, 500 tickets). Business APIs, AI/LLM, and Frontend remain pending.
 > **Fictional Business Context:** ShopEase E-Commerce (10,000 fictional daily support requests; MVP demo scoped to **10 simulated concurrent users** on free-tier infrastructure using **100% synthetic data**).
 
 ---
@@ -51,6 +51,7 @@ SupportIQ is an end-to-end AI engineering portfolio project demonstrating how to
 | [MODULE_2_2_DATABASE_SETUP.md](./docs/MODULE_2_2_DATABASE_SETUP.md) | PostgreSQL, pgvector, SQLAlchemy & Alembic setup guide |
 | [MODULE_2_3_1_AUTHENTICATION.md](./docs/MODULE_2_3_1_AUTHENTICATION.md) | Authentication, JWT lifecycle, rate limiting & audit logging |
 | [MODULE_2_3_2_RBAC.md](./docs/MODULE_2_3_2_RBAC.md) | Centralized RBAC permission matrix & resource ownership authorization |
+| [MODULE_2_3_3_SYNTHETIC_DATA.md](./docs/MODULE_2_3_3_SYNTHETIC_DATA.md) | Reproducible synthetic commerce & support data seeding guide |
 | [PROGRESS.md](./PROGRESS.md) | Current module status, completed/pending tasks, next step |
 
 ---

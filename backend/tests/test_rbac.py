@@ -15,8 +15,11 @@ from app.dependencies.authorization import (
     require_admin,
     require_agent_or_admin,
     require_customer,
+    require_customer_resource_owner,
+    require_order_owner_by_number,
     require_owner_or_allowed_roles,
     require_permissions,
+    require_refund_owner_by_number,
     require_resource_owner,
     require_roles,
 )
@@ -130,6 +133,24 @@ def _build_rbac_test_app(settings: Settings):
         user: Annotated[User, Depends(require_roles(RoleName.CUSTOMER))],
     ) -> dict:
         return {"ok": str(user.id)}
+
+    @app.get("/_test/strict-customer-orders/{resource_id}")
+    async def strict_customer_order(
+        order: Annotated[Order, Depends(require_customer_resource_owner(OwnedResourceType.ORDER))],
+    ) -> dict:
+        return {"order_id": str(order.id)}
+
+    @app.get("/_test/by-number/orders/{order_number}")
+    async def order_by_number(
+        order: Annotated[Order, Depends(require_order_owner_by_number())],
+    ) -> dict:
+        return {"order_number": order.order_number}
+
+    @app.get("/_test/by-number/refunds/{refund_number}")
+    async def refund_by_number(
+        refund: Annotated[Refund, Depends(require_refund_owner_by_number())],
+    ) -> dict:
+        return {"refund_number": refund.refund_number}
 
     return app
 
@@ -272,7 +293,9 @@ async def rbac_fixture() -> AsyncGenerator[dict]:
                     },
                     "resources": {
                         "order_a": str(order_a.id),
+                        "order_a_number": order_a.order_number,
                         "refund_a": str(refund_a.id),
+                        "refund_a_number": refund_a.refund_number,
                         "conv_a": str(conv_a.id),
                         "msg_a": str(msg_a.id),
                         "fb_a": str(fb_a.id),
@@ -589,3 +612,110 @@ def test_live_role_change_deactivation_and_audit_persistence(rbac_fixture: dict)
             await engine.dispose()
 
     asyncio.run(_verify_audits_and_roles())
+
+
+def test_order_and_refund_number_lookups_and_unknown_role_denial(rbac_fixture: dict) -> None:
+    """Verify owner-scoped order_number/refund_number lookups and unknown role denial."""
+    settings = rbac_fixture["settings"]
+    app = _build_rbac_test_app(settings)
+    tokens = rbac_fixture["tokens"]
+    res = rbac_fixture["resources"]
+
+    with TestClient(app) as client:
+        # Customer A succeeds by order_number and refund_number
+        assert (
+            client.get(
+                f"/_test/by-number/orders/{res['order_a_number']}",
+                headers={"Authorization": f"Bearer {tokens['cust_a']}"},
+            ).status_code
+            == 200
+        )
+        assert (
+            client.get(
+                f"/_test/by-number/refunds/{res['refund_a_number']}",
+                headers={"Authorization": f"Bearer {tokens['cust_a']}"},
+            ).status_code
+            == 200
+        )
+
+        # Customer B gets 404 by order_number and refund_number
+        assert (
+            client.get(
+                f"/_test/by-number/orders/{res['order_a_number']}",
+                headers={"Authorization": f"Bearer {tokens['cust_b']}"},
+            ).status_code
+            == 404
+        )
+        assert (
+            client.get(
+                f"/_test/by-number/refunds/{res['refund_a_number']}",
+                headers={"Authorization": f"Bearer {tokens['cust_b']}"},
+            ).status_code
+            == 404
+        )
+
+        # Agent/Admin denied 403 on strict customer-only order/refund endpoints
+        assert (
+            client.get(
+                f"/_test/strict-customer-orders/{res['order_a']}",
+                headers={"Authorization": f"Bearer {tokens['agent']}"},
+            ).status_code
+            == 403
+        )
+        assert (
+            client.get(
+                f"/_test/by-number/orders/{res['order_a_number']}",
+                headers={"Authorization": f"Bearer {tokens['admin']}"},
+            ).status_code
+            == 403
+        )
+
+    # Unknown role owning an order must still be denied 403
+    async def _test_unknown_role_owner() -> tuple[str, str]:
+        engine = create_db_engine(settings)
+        try:
+            factory = create_session_factory(engine)
+            async with factory() as session:
+                unk_role = Role(name=f"unk_{uuid.uuid4().hex[:6]}", description="Unknown")
+                session.add(unk_role)
+                await session.flush()
+                unk_user = User(
+                    role_id=unk_role.id,
+                    email=f"unk_{uuid.uuid4().hex[:6]}@shopease.synthetic",
+                    password_hash=hash_password("SyntheticPass123"),
+                    full_name="Unknown Role",
+                    is_active=True,
+                )
+                session.add(unk_user)
+                await session.flush()
+                unk_order = Order(
+                    order_number=f"ORD-UNK-{uuid.uuid4().hex[:6]}",
+                    user_id=unk_user.id,
+                    status="processing",
+                    total_amount=Decimal("10.00"),
+                )
+                session.add(unk_order)
+                await session.commit()
+                tok, _ = create_access_token(
+                    subject=str(unk_user.id), role=unk_role.name, settings=settings
+                )
+                return tok, str(unk_order.id)
+        finally:
+            await engine.dispose()
+
+    unk_tok, unk_order_id = asyncio.run(_test_unknown_role_owner())
+    with TestClient(app) as client:
+        assert (
+            client.get(
+                f"/_test/strict-customer-orders/{unk_order_id}",
+                headers={"Authorization": f"Bearer {unk_tok}"},
+            ).status_code
+            == 403
+        )
+        assert (
+            client.get(
+                f"/_test/orders/{unk_order_id}",
+                headers={"Authorization": f"Bearer {unk_tok}"},
+            ).status_code
+            == 403
+        )

@@ -22,12 +22,12 @@ async def record_audit_event(
     """Persist an audit log record within the provided session."""
     entry = AuditLog(
         actor_user_id=actor_user_id,
-        action=action,
-        resource_type=resource_type,
-        resource_id=resource_id,
-        outcome=outcome,
+        action=action[:64],
+        resource_type=resource_type[:32],
+        resource_id=resource_id[:64] if resource_id is not None else None,
+        outcome=outcome[:16],
         details_json=details_json,
-        ip_address=ip_address,
+        ip_address=ip_address[:45] if ip_address is not None else None,
     )
     db.add(entry)
     await db.flush()
