@@ -63,9 +63,7 @@ def configure_logging(log_level: str = "INFO") -> None:
     handler.setFormatter(StructuredJsonFormatter())
 
     root_logger = logging.getLogger()
-    root_logger.handlers = [
-        h for h in root_logger.handlers if type(h).__name__ == "LogCaptureHandler"
-    ]
+    root_logger.handlers.clear()
     root_logger.addHandler(handler)
     root_logger.setLevel(log_level.upper())
 

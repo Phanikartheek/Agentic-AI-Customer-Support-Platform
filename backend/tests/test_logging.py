@@ -3,7 +3,6 @@
 import json
 import logging
 
-import pytest
 from app.core.logging import StructuredJsonFormatter, request_id_ctx
 from fastapi.testclient import TestClient
 
@@ -44,10 +43,19 @@ def test_structured_logger_redacts_synthetic_secrets() -> None:
 
 
 def test_request_middleware_omits_query_strings_and_headers_from_logs(
-    client: TestClient, caplog: pytest.LogCaptureFixture
+    client: TestClient,
 ) -> None:
     """Verify HTTP logs include path and request_id without leaking query strings or headers."""
-    with caplog.at_level(logging.INFO, logger="supportiq.http"):
+    captured: list[logging.LogRecord] = []
+
+    class _ListHandler(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            captured.append(record)
+
+    http_logger = logging.getLogger("supportiq.http")
+    handler = _ListHandler()
+    http_logger.addHandler(handler)
+    try:
         response = client.get(
             "/health?token=synthetic_query_secret",
             headers={
@@ -56,11 +64,12 @@ def test_request_middleware_omits_query_strings_and_headers_from_logs(
                 "Cookie": "sid=synthetic_cookie_secret",
             },
         )
+    finally:
+        http_logger.removeHandler(handler)
 
     assert response.status_code == 200
-    http_records = [r for r in caplog.records if r.name == "supportiq.http"]
-    assert len(http_records) >= 1
-    last_record = http_records[-1]
+    assert len(captured) >= 1
+    last_record = captured[-1]
     assert getattr(last_record, "request_id", None) == "req-safe-99"
     assert getattr(last_record, "path", None) == "/health"
 

@@ -5,6 +5,7 @@ import uuid
 from collections.abc import AsyncGenerator
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 
 import app.models  # noqa: F401
 import asyncpg
@@ -14,7 +15,7 @@ from alembic import command
 from alembic.config import Config
 from app.core.config import Settings, get_settings
 from app.db.base import Base
-from app.db.session import check_db_health, create_db_engine, create_session_factory
+from app.db.session import check_db_health, create_db_engine, create_session_factory, get_db
 from app.models import (
     AIExecutionLog,
     AuditLog,
@@ -344,11 +345,19 @@ async def test_relationships_ownership_jsonb_and_cascades(db_session: AsyncSessi
     db_session.add_all([t_msg, audit, ai_log])
     await db_session.flush()
 
-    # Customer ownership isolation check: Bob cannot query Alice's order when scoped by user_id
+    # Customer ownership isolation check: Bob cannot query Alice's order, refund, or ticket
     bob_lookup = await db_session.scalar(
         select(Order).where(Order.order_number == alice_order.order_number, Order.user_id == bob.id)
     )
     assert bob_lookup is None
+    bob_refund = await db_session.scalar(
+        select(Refund).where(Refund.refund_number == refund.refund_number, Refund.user_id == bob.id)
+    )
+    assert bob_refund is None
+    bob_ticket = await db_session.scalar(
+        select(Ticket).where(Ticket.ticket_number == ticket.ticket_number, Ticket.user_id == bob.id)
+    )
+    assert bob_ticket is None
 
     # JSONB verification
     loaded_product = await db_session.scalar(select(Product).where(Product.id == product.id))
@@ -470,3 +479,63 @@ async def test_alembic_upgrade_downgrade_reupgrade_on_disposable_db() -> None:
             await conn.close()
     finally:
         await _drop_disposable_db(settings.database_url, mig_db)
+
+
+@pytest.mark.asyncio
+async def test_concurrent_db_queries_and_pool_cleanup(db_engine: AsyncEngine) -> None:
+    """Verify concurrent async sessions execute cleanly without pool exhaustion."""
+    factory = create_session_factory(db_engine)
+
+    async def _ping(index: int) -> int:
+        async with factory() as session:
+            val = await session.scalar(text("SELECT CAST(:n AS INTEGER)"), {"n": index})
+            assert val == index
+            return int(val)
+
+    results = await asyncio.gather(*(_ping(i) for i in range(10)))
+    assert results == list(range(10))
+
+
+@pytest.mark.asyncio
+async def test_get_db_dependency_commit_rollback_and_missing_factory(
+    db_engine: AsyncEngine,
+) -> None:
+    """Verify get_db() commits on success, rolls back on error, and fails when uninitialized."""
+    uninit_req = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace()))
+    with pytest.raises(RuntimeError, match="not initialized"):
+        gen = get_db(uninit_req)  # type: ignore[arg-type]
+        await anext(gen)
+
+    factory = create_session_factory(db_engine)
+    req = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(db_session_factory=factory)))
+
+    # Success path commits
+    committed_name = f"dep_ok_{uuid.uuid4().hex[:6]}"
+    gen_ok = get_db(req)  # type: ignore[arg-type]
+    session_ok = await anext(gen_ok)
+    session_ok.add(Role(name=committed_name))
+    with pytest.raises(StopAsyncIteration):
+        await anext(gen_ok)
+
+    # Failure path rolls back
+    rolled_back_name = f"dep_fail_{uuid.uuid4().hex[:6]}"
+    gen_fail = get_db(req)  # type: ignore[arg-type]
+    session_fail = await anext(gen_fail)
+    session_fail.add(Role(name=rolled_back_name))
+    with pytest.raises(ValueError, match="boom"):
+        await gen_fail.athrow(ValueError("boom"))
+
+    async with factory() as verify_session:
+        found_ok = await verify_session.scalar(select(Role).where(Role.name == committed_name))
+        found_fail = await verify_session.scalar(select(Role).where(Role.name == rolled_back_name))
+        assert found_ok is not None
+        assert found_fail is None
+        await verify_session.delete(found_ok)
+        await verify_session.commit()
+
+
+def test_create_db_engine_requires_database_url() -> None:
+    """Verify create_db_engine raises RuntimeError when DATABASE_URL is missing."""
+    settings = Settings(_env_file=None, database_url=None)
+    with pytest.raises(RuntimeError, match="DATABASE_URL is not configured"):
+        create_db_engine(settings)
