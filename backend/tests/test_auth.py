@@ -1,0 +1,247 @@
+"""Automated tests for authentication, JWT, audit logging, rate limiting, and Swagger."""
+
+import asyncio
+from collections.abc import AsyncGenerator
+
+import pytest
+import pytest_asyncio
+from app.core.config import Settings
+from app.core.security import create_access_token
+from app.db.session import create_db_engine, create_session_factory
+from app.main import create_app
+from app.models.audit import AuditLog
+from app.models.user import User
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
+from tests.test_database import _get_admin_db_url, _run_alembic, disposable_database
+
+
+@pytest_asyncio.fixture(scope="module")
+async def auth_app_env() -> AsyncGenerator[tuple[Settings, str]]:
+    """Provision an isolated disposable DB with migrations for auth API tests."""
+    admin_dsn = _get_admin_db_url()
+    async with disposable_database(admin_dsn) as (_, db_url):
+        await asyncio.to_thread(_run_alembic, db_url, "upgrade", "head")
+        settings = Settings(
+            _env_file=None,
+            app_env="test",
+            app_debug=False,
+            database_url=db_url,
+            jwt_secret_key="synthetic-test-jwt-secret-key-at-least-32-chars",
+            jwt_algorithm="HS256",
+            jwt_access_token_expire_minutes=60,
+            auth_rate_limit_requests=10,
+            auth_rate_limit_window_seconds=60,
+        )
+        yield settings, db_url
+
+
+def test_register_login_and_me_flow_with_audit_logs(
+    auth_app_env: tuple[Settings, str],
+) -> None:
+    """Verify /register -> /login -> /me flow, Argon2 hashing, JWT, and audit_logs."""
+    settings, db_url = auth_app_env
+    app = create_app(settings=settings)
+
+    with TestClient(app) as client:
+        # 1. Register customer
+        reg_resp = client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": "Maya.Auth@ShopEase.synthetic",
+                "password": "SyntheticPass123",
+                "full_name": "  Maya Shopper  ",
+            },
+        )
+        assert reg_resp.status_code == 201
+        reg_data = reg_resp.json()
+        assert reg_data["user"]["email"] == "maya.auth@shopease.synthetic"
+        assert reg_data["user"]["full_name"] == "Maya Shopper"
+        assert reg_data["user"]["role"] == "customer"
+        assert reg_data["user"]["is_active"] is True
+        assert "password_hash" not in reg_data["user"]
+        user_id = reg_data["user"]["id"]
+
+        # 2. Duplicate registration returns 409 Conflict
+        dup_resp = client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": "maya.auth@shopease.synthetic",
+                "password": "SyntheticPass123",
+                "full_name": "Maya Duplicate",
+            },
+        )
+        assert dup_resp.status_code == 409
+
+        # 3. Login returns JWT token
+        login_resp = client.post(
+            "/api/v1/auth/login",
+            json={
+                "email": "maya.auth@shopease.synthetic",
+                "password": "SyntheticPass123",
+            },
+        )
+        assert login_resp.status_code == 200
+        login_data = login_resp.json()
+        assert login_data["token_type"] == "bearer"
+        assert login_data["expires_in"] == 3600
+        assert login_data["user"]["id"] == user_id
+        token = login_data["access_token"]
+
+        # 4. GET /api/v1/auth/me with Bearer token returns profile
+        me_resp = client.get(
+            "/api/v1/auth/me",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert me_resp.status_code == 200
+        assert me_resp.json()["email"] == "maya.auth@shopease.synthetic"
+        assert me_resp.json()["role"] == "customer"
+
+    # 5. Verify Argon2 hash & audit logs in DB
+    async def _verify_db() -> None:
+        engine = create_db_engine(settings)
+        try:
+            factory = create_session_factory(engine)
+            async with factory() as session:
+                db_user = await session.scalar(
+                    select(User).where(User.email == "maya.auth@shopease.synthetic")
+                )
+                assert db_user is not None
+                assert db_user.password_hash.startswith("$argon2")
+
+                audits = (
+                    await session.scalars(select(AuditLog).order_by(AuditLog.created_at.asc()))
+                ).all()
+                actions = [(a.action, a.outcome) for a in audits]
+                assert ("auth.register", "success") in actions
+                assert ("auth.register", "denied") in actions
+                assert ("auth.login", "success") in actions
+        finally:
+            await engine.dispose()
+
+    asyncio.run(_verify_db())
+
+
+def test_login_invalid_credentials_and_protected_me_failures(
+    auth_app_env: tuple[Settings, str],
+) -> None:
+    """Verify 401 + WWW-Authenticate on bad credentials, missing token, bad/expired JWT."""
+    settings, _ = auth_app_env
+    app = create_app(settings=settings)
+
+    with TestClient(app) as client:
+        # Wrong password
+        bad_login = client.post(
+            "/api/v1/auth/login",
+            json={
+                "email": "maya.auth@shopease.synthetic",
+                "password": "WrongPassword999",
+            },
+        )
+        assert bad_login.status_code == 401
+        assert bad_login.headers.get("WWW-Authenticate") == "Bearer"
+
+        # Non-existent user
+        missing_login = client.post(
+            "/api/v1/auth/login",
+            json={
+                "email": "nobody@shopease.synthetic",
+                "password": "WrongPassword999",
+            },
+        )
+        assert missing_login.status_code == 401
+        assert missing_login.headers.get("WWW-Authenticate") == "Bearer"
+
+        # Missing Authorization header on /auth/me
+        no_auth = client.get("/api/v1/auth/me")
+        assert no_auth.status_code == 401
+        assert no_auth.headers.get("WWW-Authenticate") == "Bearer"
+
+        # Malformed token on /auth/me
+        bad_tok = client.get(
+            "/api/v1/auth/me",
+            headers={"Authorization": "Bearer not.a.valid.jwt"},
+        )
+        assert bad_tok.status_code == 401
+        assert bad_tok.headers.get("WWW-Authenticate") == "Bearer"
+
+        # Expired token on /auth/me
+        expired_token, _ = create_access_token(
+            subject="00000000-0000-0000-0000-000000000001",
+            role="customer",
+            settings=settings,
+            expires_minutes=-5,
+        )
+        exp_resp = client.get(
+            "/api/v1/auth/me",
+            headers={"Authorization": f"Bearer {expired_token}"},
+        )
+        assert exp_resp.status_code == 401
+        assert exp_resp.headers.get("WWW-Authenticate") == "Bearer"
+
+
+def test_weak_password_validation_and_swagger_bearer_schema(
+    auth_app_env: tuple[Settings, str],
+) -> None:
+    """Verify weak passwords fail 422 and OpenAPI exposes HTTPBearer security scheme."""
+    settings, _ = auth_app_env
+    app = create_app(settings=settings)
+
+    with TestClient(app) as client:
+        weak_resp = client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": "weak@shopease.synthetic",
+                "password": "onlyletters",
+                "full_name": "Weak Pass",
+            },
+        )
+        assert weak_resp.status_code == 422
+
+        openapi = client.get("/openapi.json").json()
+        schemes = openapi["components"]["securitySchemes"]
+        assert "HTTPBearer" in schemes
+        assert schemes["HTTPBearer"]["scheme"] == "bearer"
+
+
+def test_auth_rate_limiting_returns_429_with_retry_after(
+    auth_app_env: tuple[Settings, str],
+) -> None:
+    """Verify sliding-window rate limiter blocks excessive auth requests with 429."""
+    base_settings, db_url = auth_app_env
+    tight_settings = Settings(
+        _env_file=None,
+        app_env="test",
+        database_url=db_url,
+        jwt_secret_key=base_settings.jwt_secret_key,
+        auth_rate_limit_requests=2,
+        auth_rate_limit_window_seconds=60,
+    )
+    app = create_app(settings=tight_settings)
+
+    with TestClient(app) as client:
+        for _ in range(2):
+            resp = client.post(
+                "/api/v1/auth/login",
+                json={"email": "nobody@shopease.synthetic", "password": "Password123"},
+            )
+            assert resp.status_code == 401
+
+        blocked = client.post(
+            "/api/v1/auth/login",
+            json={"email": "nobody@shopease.synthetic", "password": "Password123"},
+        )
+        assert blocked.status_code == 429
+        assert int(blocked.headers.get("Retry-After", "0")) >= 1
+
+
+def test_production_rejects_weak_jwt_secret() -> None:
+    """Verify production startup rejects missing or placeholder JWT_SECRET_KEY."""
+    with pytest.raises(ValueError, match="JWT_SECRET_KEY"):
+        Settings(
+            _env_file=None,
+            app_env="production",
+            app_debug=False,
+            jwt_secret_key="replace_with_long_random_secret_key",
+        )

@@ -147,7 +147,12 @@ def test_http_exception_preserves_standard_headers(test_settings: Settings) -> N
 
 def test_docs_disabled_in_production() -> None:
     """Verify Swagger, ReDoc, and OpenAPI schema are disabled when app_env='production'."""
-    prod_settings = Settings(_env_file=None, app_env="production", app_debug=False)
+    prod_settings = Settings(
+        _env_file=None,
+        app_env="production",
+        app_debug=False,
+        jwt_secret_key="synthetic-prod-jwt-secret-key-at-least-32-chars",
+    )
     app = create_app(settings=prod_settings)
     client = TestClient(app)
 

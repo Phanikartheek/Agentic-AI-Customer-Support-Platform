@@ -1,6 +1,6 @@
 # SupportIQ — Agentic AI Customer Support Platform
 
-> **Project Status:** **Module 2.2 Complete (PostgreSQL, pgvector, SQLAlchemy 2.x & Alembic)** — FastAPI foundation, 16 PostgreSQL + `pgvector` ORM models, Alembic migrations, database readiness endpoints (`/health/ready`, `/api/v1/health/ready`), and 30 passing automated tests. Auth routes, AI/LLM, and Frontend modules remain pending.
+> **Project Status:** **Module 2.3.1 Complete (Authentication & JWT)** — FastAPI foundation, PostgreSQL 16 + `pgvector` (16 ORM models & Alembic migrations), and customer authentication endpoints (`POST /api/v1/auth/register`, `POST /api/v1/auth/login`, `GET /api/v1/auth/me`) with Argon2 hashing, JWT validation, audit logging, rate limiting, and 41 passing automated tests. Full RBAC, deterministic order/refund/return services, AI/LLM, and Frontend remain pending.
 > **Fictional Business Context:** ShopEase E-Commerce (10,000 fictional daily support requests; MVP demo scoped to **10 simulated concurrent users** on free-tier infrastructure using **100% synthetic data**).
 
 ---

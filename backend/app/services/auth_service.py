@@ -1,0 +1,223 @@
+"""Authentication service for registration, login, and current-user resolution."""
+
+import uuid
+
+from fastapi import HTTPException, status
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from app.core.config import Settings
+from app.core.security import (
+    create_access_token,
+    decode_access_token,
+    hash_password,
+    verify_dummy_password,
+    verify_password,
+)
+from app.models.user import Role, User
+from app.schemas.auth import (
+    LoginRequest,
+    RegisterRequest,
+    TokenResponse,
+    UserSummary,
+)
+from app.services.audit_service import record_audit_event
+
+
+def _normalize_email(email: str) -> str:
+    return email.strip().lower()
+
+
+def to_user_summary(user: User) -> UserSummary:
+    """Map a User ORM instance (with loaded role) to public UserSummary schema."""
+    return UserSummary(
+        id=user.id,
+        email=user.email,
+        full_name=user.full_name,
+        role=user.role.name,
+        is_active=user.is_active,
+        created_at=user.created_at,
+    )
+
+
+async def get_or_create_customer_role(db: AsyncSession) -> Role:
+    """Fetch the default 'customer' role, creating it idempotently if missing."""
+    stmt = (
+        pg_insert(Role)
+        .values(name="customer", description="Default SupportIQ customer role")
+        .on_conflict_do_nothing(index_elements=["name"])
+    )
+    await db.execute(stmt)
+    role = await db.scalar(select(Role).where(Role.name == "customer"))
+    if role is None:
+        raise RuntimeError("Failed to resolve default customer role.")
+    return role
+
+
+async def register_customer(
+    db: AsyncSession,
+    payload: RegisterRequest,
+    *,
+    ip_address: str | None = None,
+) -> UserSummary:
+    """Register a new customer account with Argon2 password hashing and audit logging."""
+    normalized_email = _normalize_email(payload.email)
+    existing = await db.scalar(select(User.id).where(User.email == normalized_email))
+    if existing is not None:
+        await record_audit_event(
+            db,
+            action="auth.register",
+            resource_type="user",
+            outcome="denied",
+            details_json={"reason": "duplicate_email"},
+            ip_address=ip_address,
+        )
+        await db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An account with this email already exists.",
+        )
+
+    customer_role = await get_or_create_customer_role(db)
+    user = User(
+        role_id=customer_role.id,
+        email=normalized_email,
+        password_hash=hash_password(payload.password),
+        full_name=payload.full_name,
+        is_active=True,
+    )
+    db.add(user)
+    await db.flush()
+    await db.refresh(user, attribute_names=["role"])
+
+    await record_audit_event(
+        db,
+        actor_user_id=user.id,
+        action="auth.register",
+        resource_type="user",
+        resource_id=str(user.id),
+        outcome="success",
+        details_json={"role": customer_role.name},
+        ip_address=ip_address,
+    )
+    return to_user_summary(user)
+
+
+async def authenticate_user(
+    db: AsyncSession,
+    payload: LoginRequest,
+    settings: Settings,
+    *,
+    ip_address: str | None = None,
+) -> TokenResponse:
+    """Verify credentials, issue JWT access token, and record audit event."""
+    normalized_email = _normalize_email(payload.email)
+    user = await db.scalar(
+        select(User).options(selectinload(User.role)).where(User.email == normalized_email)
+    )
+
+    if user is None:
+        verify_dummy_password(payload.password)
+        await record_audit_event(
+            db,
+            action="auth.login",
+            resource_type="user",
+            outcome="denied",
+            details_json={"reason": "invalid_credentials"},
+            ip_address=ip_address,
+        )
+        await db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email or password.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    if not verify_password(payload.password, user.password_hash):
+        await record_audit_event(
+            db,
+            actor_user_id=user.id,
+            action="auth.login",
+            resource_type="user",
+            resource_id=str(user.id),
+            outcome="denied",
+            details_json={"reason": "invalid_credentials"},
+            ip_address=ip_address,
+        )
+        await db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email or password.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    if not user.is_active:
+        await record_audit_event(
+            db,
+            actor_user_id=user.id,
+            action="auth.login",
+            resource_type="user",
+            resource_id=str(user.id),
+            outcome="denied",
+            details_json={"reason": "inactive_account"},
+            ip_address=ip_address,
+        )
+        await db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="User account is inactive.",
+        )
+
+    token, expires_in = create_access_token(
+        subject=str(user.id),
+        role=user.role.name,
+        settings=settings,
+    )
+    await record_audit_event(
+        db,
+        actor_user_id=user.id,
+        action="auth.login",
+        resource_type="user",
+        resource_id=str(user.id),
+        outcome="success",
+        ip_address=ip_address,
+    )
+    return TokenResponse(
+        access_token=token,
+        token_type="bearer",
+        expires_in=expires_in,
+        user=to_user_summary(user),
+    )
+
+
+async def get_user_from_token(
+    db: AsyncSession,
+    token: str,
+    settings: Settings,
+) -> User:
+    """Decode JWT token and load the corresponding active User."""
+    payload = decode_access_token(token, settings)
+    try:
+        user_id = uuid.UUID(payload["sub"])
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid authentication token subject.",
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from exc
+
+    user = await db.scalar(select(User).options(selectinload(User.role)).where(User.id == user_id))
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authenticated user no longer exists.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="User account is inactive.",
+        )
+    return user
