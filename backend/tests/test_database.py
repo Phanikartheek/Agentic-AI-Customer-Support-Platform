@@ -748,3 +748,64 @@ async def test_disposable_db_deletion_safety_guards() -> None:
             with pytest.raises(asyncpg.DuplicateDatabaseError):
                 await _create_disposable_db(admin_dsn, created_name, set())
             raise RuntimeError("simulated failure")
+
+
+@pytest.mark.asyncio
+async def test_feedback_ownership_preserved_on_message_and_conversation_updates(
+    db_session: AsyncSession,
+) -> None:
+    """Verify DB blocks moving messages or reassigning conversations that break feedback owner."""
+    cust_role = Role(name=f"fb_upd_cust_{uuid.uuid4().hex[:6]}")
+    db_session.add(cust_role)
+    await db_session.flush()
+
+    alice = User(
+        role_id=cust_role.id,
+        email=f"fb_alice_{uuid.uuid4().hex[:6]}@shopease.synthetic",
+        password_hash="hash",
+        full_name="Alice",
+    )
+    bob = User(
+        role_id=cust_role.id,
+        email=f"fb_bob_{uuid.uuid4().hex[:6]}@shopease.synthetic",
+        password_hash="hash",
+        full_name="Bob",
+    )
+    db_session.add_all([alice, bob])
+    await db_session.flush()
+
+    alice_conv1 = Conversation(user_id=alice.id, status="active")
+    alice_conv2 = Conversation(user_id=alice.id, status="active")
+    bob_conv = Conversation(user_id=bob.id, status="active")
+    db_session.add_all([alice_conv1, alice_conv2, bob_conv])
+    await db_session.flush()
+
+    msg = Message(conversation_id=alice_conv1.id, sender_type="ai", content="Hello")
+    db_session.add(msg)
+    await db_session.flush()
+
+    fb = Feedback(message_id=msg.id, user_id=alice.id, rating=1, comment="Great")
+    db_session.add(fb)
+    await db_session.flush()
+
+    # Negative 1: Moving message to Bob's conversation violates feedback ownership
+    with pytest.raises(IntegrityError):
+        async with db_session.begin_nested():
+            await db_session.execute(
+                text("UPDATE messages SET conversation_id = :cid WHERE id = :mid"),
+                {"cid": bob_conv.id, "mid": msg.id},
+            )
+
+    # Negative 2: Reassigning Alice's conversation owner to Bob violates feedback ownership
+    with pytest.raises(IntegrityError):
+        async with db_session.begin_nested():
+            await db_session.execute(
+                text("UPDATE conversations SET user_id = :uid WHERE id = :cid"),
+                {"uid": bob.id, "cid": alice_conv1.id},
+            )
+
+    # Positive: Moving message to another conversation owned by Alice succeeds
+    await db_session.execute(
+        text("UPDATE messages SET conversation_id = :cid WHERE id = :mid"),
+        {"cid": alice_conv2.id, "mid": msg.id},
+    )

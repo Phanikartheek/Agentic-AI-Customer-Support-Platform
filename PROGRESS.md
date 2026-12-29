@@ -46,8 +46,8 @@
 - [x] Verified Docker Desktop `supportiq-db-1` (PostgreSQL 16.16 + `pgvector` 1.0.0), volume persistence across container recreation, and removed temporary `persistence_test` table
 - [x] Integrated SQLAlchemy 2.1 (`asyncpg`), connection pooling, `get_db()` session lifecycle, and `SELECT 1` readiness checks (`/health/ready`, `/api/v1/health/ready`)
 - [x] Implemented all 16 documented ORM models (`roles`, `users`, `products`, `orders`, `order_items`, `refunds`, `conversations`, `messages`, `tickets`, `ticket_messages`, `documents`, `document_chunks` with `tsvector` GIN, `embeddings` with `Vector(768)` HNSW, `feedback`, `audit_logs`, `ai_execution_logs`)
-- [x] Configured async Alembic, generated & applied initial migration (`57df5c18c613`) and incremental customer-ownership migration (`a6996798858e` with composite FKs + `feedback` ownership trigger), verified zero schema drift (`alembic check`), and tested `upgrade -> downgrade -> upgrade` on isolated UUID-named disposable DBs
-- [x] Verified 35/35 `pytest` tests passing (including cross-customer negative write tests & disposable DB safety guards), `ruff check`, `ruff format --check`, and `pip check`
+- [x] Configured async Alembic, generated & applied initial migration (`57df5c18c613`), customer-ownership migration (`a6996798858e`), and message/conversation feedback-update guard migration (`d9a9976c452f`), verified zero schema drift (`alembic check`), and tested `upgrade -> downgrade -> upgrade` on isolated UUID-named disposable DBs
+- [x] Verified 36/36 `pytest` tests passing (including cross-customer write/update negative tests & disposable DB safety guards), `ruff check`, `ruff format --check`, and `pip check`
 - [x] Created [docs/MODULE_2_2_DATABASE_SETUP.md](./docs/MODULE_2_2_DATABASE_SETUP.md)
 
 - **Pending Tasks (Modules 2.3–10):**
