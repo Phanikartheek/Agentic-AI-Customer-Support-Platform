@@ -1,8 +1,11 @@
 """Comprehensive PostgreSQL, SQLAlchemy, pgvector, FTS, and Alembic tests."""
 
 import asyncio
+import os
+import re
 import uuid
 from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -39,6 +42,33 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
+_DISPOSABLE_DB_PATTERN = re.compile(r"^supportiq_tmp_test_[0-9a-f]{12}$")
+_PROTECTED_DB_NAMES = frozenset(
+    {
+        "postgres",
+        "template0",
+        "template1",
+        "supportiq",
+        "supportiq_db",
+        "prod",
+        "production",
+        "staging",
+        "dev",
+    }
+)
+
+
+def _get_admin_db_url() -> str:
+    env_test_url = os.getenv("TEST_DATABASE_ADMIN_URL")
+    if env_test_url:
+        return env_test_url
+    settings = get_settings()
+    assert settings.database_url, "DATABASE_URL must be set in .env for database tests."
+    return settings.database_url
+
+
+def _extract_db_name(dsn: str) -> str:
+    return dsn.rsplit("/", 1)[1].split("?", 1)[0]
 
 
 def _replace_db_name(dsn: str, new_db: str) -> str:
@@ -50,21 +80,57 @@ def _to_asyncpg_dsn(sqlalchemy_dsn: str) -> str:
     return sqlalchemy_dsn.replace("postgresql+asyncpg://", "postgresql://", 1)
 
 
-async def _create_disposable_db(admin_dsn: str, db_name: str) -> None:
+def _generate_disposable_db_name() -> str:
+    return f"supportiq_tmp_test_{uuid.uuid4().hex[:12]}"
+
+
+def _validate_disposable_db_name(db_name: str, admin_dsn: str) -> None:
+    protected = _PROTECTED_DB_NAMES | {_extract_db_name(admin_dsn).lower()}
+    if db_name.lower() in protected:
+        raise ValueError(f"Refusing to operate on protected database: {db_name}")
+    if not _DISPOSABLE_DB_PATTERN.fullmatch(db_name):
+        raise ValueError(f"Invalid disposable test database name: {db_name}")
+
+
+async def _create_disposable_db(admin_dsn: str, db_name: str, created_registry: set[str]) -> None:
+    _validate_disposable_db_name(db_name, admin_dsn)
     conn = await asyncpg.connect(_to_asyncpg_dsn(admin_dsn))
     try:
-        await conn.execute(f'DROP DATABASE IF EXISTS "{db_name}" WITH (FORCE)')
         await conn.execute(f'CREATE DATABASE "{db_name}"')
+        created_registry.add(db_name)
     finally:
         await conn.close()
 
 
-async def _drop_disposable_db(admin_dsn: str, db_name: str) -> None:
+async def _drop_disposable_db(admin_dsn: str, db_name: str, created_registry: set[str]) -> None:
+    _validate_disposable_db_name(db_name, admin_dsn)
+    if db_name not in created_registry:
+        raise RuntimeError(f"Refusing to drop database not created by this run: {db_name}")
     conn = await asyncpg.connect(_to_asyncpg_dsn(admin_dsn))
     try:
-        await conn.execute(f'DROP DATABASE IF EXISTS "{db_name}" WITH (FORCE)')
+        await conn.execute(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+            "WHERE datname = $1 AND pid <> pg_backend_pid()",
+            db_name,
+        )
+        await conn.execute(f'DROP DATABASE "{db_name}"')
+        created_registry.discard(db_name)
     finally:
         await conn.close()
+
+
+@asynccontextmanager
+async def disposable_database(admin_dsn: str) -> AsyncGenerator[tuple[str, str]]:
+    """Create a unique per-run disposable DB and always clean it up on exit."""
+    created_registry: set[str] = set()
+    db_name = _generate_disposable_db_name()
+    db_url = _replace_db_name(admin_dsn, db_name)
+    await _create_disposable_db(admin_dsn, db_name, created_registry)
+    try:
+        yield db_name, db_url
+    finally:
+        if db_name in created_registry:
+            await _drop_disposable_db(admin_dsn, db_name, created_registry)
 
 
 def _run_alembic(db_url: str, action: str, target: str = "head") -> None:
@@ -80,22 +146,15 @@ def _run_alembic(db_url: str, action: str, target: str = "head") -> None:
 @pytest_asyncio.fixture(scope="module")
 async def db_engine() -> AsyncGenerator[AsyncEngine]:
     """Provision an isolated disposable PostgreSQL DB with migrations applied."""
-    settings = get_settings()
-    assert settings.database_url, "DATABASE_URL must be set in .env for database tests."
-
-    test_db_name = "supportiq_test_suite"
-    test_db_url = _replace_db_name(settings.database_url, test_db_name)
-
-    await _create_disposable_db(settings.database_url, test_db_name)
-    await asyncio.to_thread(_run_alembic, test_db_url, "upgrade", "head")
-
-    test_settings = Settings(_env_file=None, database_url=test_db_url, app_env="test")
-    engine = create_db_engine(test_settings)
-    try:
-        yield engine
-    finally:
-        await engine.dispose()
-        await _drop_disposable_db(settings.database_url, test_db_name)
+    admin_dsn = _get_admin_db_url()
+    async with disposable_database(admin_dsn) as (_, test_db_url):
+        await asyncio.to_thread(_run_alembic, test_db_url, "upgrade", "head")
+        test_settings = Settings(_env_file=None, database_url=test_db_url, app_env="test")
+        engine = create_db_engine(test_settings)
+        try:
+            yield engine
+        finally:
+            await engine.dispose()
 
 
 @pytest_asyncio.fixture
@@ -455,14 +514,8 @@ async def test_pgvector_similarity_and_full_text_search(db_session: AsyncSession
 @pytest.mark.asyncio
 async def test_alembic_upgrade_downgrade_reupgrade_on_disposable_db() -> None:
     """Verify full Alembic upgrade -> downgrade -> re-upgrade cycle on an isolated DB."""
-    settings = get_settings()
-    assert settings.database_url
-
-    mig_db = "supportiq_test_mig"
-    mig_url = _replace_db_name(settings.database_url, mig_db)
-    await _create_disposable_db(settings.database_url, mig_db)
-
-    try:
+    admin_dsn = _get_admin_db_url()
+    async with disposable_database(admin_dsn) as (_, mig_url):
         await asyncio.to_thread(_run_alembic, mig_url, "upgrade", "head")
         await asyncio.to_thread(_run_alembic, mig_url, "downgrade", "base")
         await asyncio.to_thread(_run_alembic, mig_url, "upgrade", "head")
@@ -477,8 +530,6 @@ async def test_alembic_upgrade_downgrade_reupgrade_on_disposable_db() -> None:
             assert set(Base.metadata.tables.keys()).issubset(table_names)
         finally:
             await conn.close()
-    finally:
-        await _drop_disposable_db(settings.database_url, mig_db)
 
 
 @pytest.mark.asyncio
@@ -539,3 +590,161 @@ def test_create_db_engine_requires_database_url() -> None:
     settings = Settings(_env_file=None, database_url=None)
     with pytest.raises(RuntimeError, match="DATABASE_URL is not configured"):
         create_db_engine(settings)
+
+
+@pytest.mark.asyncio
+async def test_database_enforces_customer_ownership_constraints(
+    db_session: AsyncSession,
+) -> None:
+    """Verify DB rejects cross-customer writes while allowing valid owner + agent rows."""
+    cust_role = Role(name=f"own_cust_{uuid.uuid4().hex[:6]}")
+    agent_role = Role(name=f"own_agent_{uuid.uuid4().hex[:6]}")
+    db_session.add_all([cust_role, agent_role])
+    await db_session.flush()
+
+    alice = User(
+        role_id=cust_role.id,
+        email=f"own_alice_{uuid.uuid4().hex[:6]}@shopease.synthetic",
+        password_hash="hash",
+        full_name="Alice Owner",
+    )
+    bob = User(
+        role_id=cust_role.id,
+        email=f"own_bob_{uuid.uuid4().hex[:6]}@shopease.synthetic",
+        password_hash="hash",
+        full_name="Bob Other",
+    )
+    agent = User(
+        role_id=agent_role.id,
+        email=f"own_agent_{uuid.uuid4().hex[:6]}@shopease.synthetic",
+        password_hash="hash",
+        full_name="Agent Reviewer",
+    )
+    db_session.add_all([alice, bob, agent])
+    await db_session.flush()
+
+    alice_order = Order(
+        order_number=f"ORD-OWN-{uuid.uuid4().hex[:6]}",
+        user_id=alice.id,
+        status="delivered",
+        total_amount=Decimal("50.00"),
+    )
+    alice_conv = Conversation(user_id=alice.id, status="active")
+    bob_conv = Conversation(user_id=bob.id, status="active")
+    db_session.add_all([alice_order, alice_conv, bob_conv])
+    await db_session.flush()
+
+    alice_msg = Message(conversation_id=alice_conv.id, sender_type="ai", content="Hello Alice")
+    db_session.add(alice_msg)
+    await db_session.flush()
+
+    # Negative 1: Bob cannot create a Refund referencing Alice's Order
+    with pytest.raises(IntegrityError):
+        async with db_session.begin_nested():
+            db_session.add(
+                Refund(
+                    refund_number=f"REF-BAD-{uuid.uuid4().hex[:6]}",
+                    order_id=alice_order.id,
+                    user_id=bob.id,
+                    amount=Decimal("10.00"),
+                    status="requested",
+                )
+            )
+            await db_session.flush()
+
+    # Negative 2: Bob cannot create a Ticket referencing Alice's Conversation
+    with pytest.raises(IntegrityError):
+        async with db_session.begin_nested():
+            db_session.add(
+                Ticket(
+                    ticket_number=f"TKT-BAD1-{uuid.uuid4().hex[:6]}",
+                    conversation_id=alice_conv.id,
+                    user_id=bob.id,
+                    category="complaints",
+                    escalation_reason="test",
+                    ai_summary="Cross-customer conversation",
+                    status="open",
+                )
+            )
+            await db_session.flush()
+
+    # Negative 3: Bob cannot create a Ticket referencing Bob's Conversation + Alice's Order
+    with pytest.raises(IntegrityError):
+        async with db_session.begin_nested():
+            db_session.add(
+                Ticket(
+                    ticket_number=f"TKT-BAD2-{uuid.uuid4().hex[:6]}",
+                    conversation_id=bob_conv.id,
+                    user_id=bob.id,
+                    order_id=alice_order.id,
+                    category="complaints",
+                    escalation_reason="test",
+                    ai_summary="Cross-customer order",
+                    status="open",
+                )
+            )
+            await db_session.flush()
+
+    # Negative 4: Bob cannot submit Feedback for a Message in Alice's Conversation
+    with pytest.raises(IntegrityError):
+        async with db_session.begin_nested():
+            db_session.add(
+                Feedback(
+                    message_id=alice_msg.id,
+                    user_id=bob.id,
+                    rating=-1,
+                    comment="Cross-customer feedback",
+                )
+            )
+            await db_session.flush()
+
+    # Positive: Alice's own refund, ticket (with agent), and feedback succeed
+    valid_refund = Refund(
+        refund_number=f"REF-OK-{uuid.uuid4().hex[:6]}",
+        order_id=alice_order.id,
+        user_id=alice.id,
+        amount=Decimal("50.00"),
+        status="approved",
+        approved_by_agent_id=agent.id,
+    )
+    valid_ticket = Ticket(
+        ticket_number=f"TKT-OK-{uuid.uuid4().hex[:6]}",
+        conversation_id=alice_conv.id,
+        user_id=alice.id,
+        assigned_agent_id=agent.id,
+        order_id=alice_order.id,
+        category="complaints",
+        escalation_reason="damaged_product",
+        ai_summary="Valid owner ticket with agent assigned.",
+        status="open",
+    )
+    valid_feedback = Feedback(
+        message_id=alice_msg.id,
+        user_id=alice.id,
+        rating=1,
+        comment="Helpful",
+    )
+    db_session.add_all([valid_refund, valid_ticket, valid_feedback])
+    await db_session.flush()
+
+
+@pytest.mark.asyncio
+async def test_disposable_db_deletion_safety_guards() -> None:
+    """Verify protected DBs cannot be dropped and pre-existing DBs are never wiped."""
+    admin_dsn = _get_admin_db_url()
+
+    for bad_name in ("supportiq", "postgres", "template1", "production", "supportiq_test_suite"):
+        with pytest.raises(ValueError):
+            _validate_disposable_db_name(bad_name, admin_dsn)
+
+    untracked_valid_name = _generate_disposable_db_name()
+    with pytest.raises(RuntimeError, match="not created by this run"):
+        await _drop_disposable_db(admin_dsn, untracked_valid_name, set())
+
+    # Verify duplicate creation fails instead of dropping an existing DB,
+    # and cleanup still runs when an error occurs inside disposable_database().
+    with pytest.raises(RuntimeError, match="simulated failure"):
+        async with disposable_database(admin_dsn) as (created_name, _):
+            with pytest.raises(asyncpg.DuplicateDatabaseError):
+                await _create_disposable_db(admin_dsn, created_name, set())
+            raise RuntimeError("simulated failure")

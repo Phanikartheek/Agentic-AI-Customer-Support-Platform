@@ -10,11 +10,13 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     Numeric,
     String,
     Text,
+    UniqueConstraint,
     desc,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
@@ -62,6 +64,7 @@ class Order(Base):
     __tablename__ = "orders"
     __table_args__ = (
         CheckConstraint("total_amount >= 0", name="total_amount_non_negative"),
+        UniqueConstraint("id", "user_id", name="uq_orders_id_user_id"),
         Index("ix_orders_user_id_ordered_at", "user_id", desc("ordered_at")),
     )
 
@@ -86,8 +89,12 @@ class Order(Base):
     items: Mapped[list["OrderItem"]] = relationship(
         back_populates="order", cascade="all, delete-orphan", passive_deletes=True
     )
-    refunds: Mapped[list["Refund"]] = relationship(back_populates="order")
-    tickets: Mapped[list["Ticket"]] = relationship(back_populates="order")
+    refunds: Mapped[list["Refund"]] = relationship(
+        back_populates="order", foreign_keys="Refund.order_id"
+    )
+    tickets: Mapped[list["Ticket"]] = relationship(
+        back_populates="order", foreign_keys="Ticket.order_id"
+    )
 
 
 class OrderItem(Base):
@@ -122,6 +129,11 @@ class Refund(Base):
     __tablename__ = "refunds"
     __table_args__ = (
         CheckConstraint("amount > 0", name="amount_positive"),
+        ForeignKeyConstraint(
+            ["order_id", "user_id"],
+            ["orders.id", "orders.user_id"],
+            name="fk_refunds_order_id_user_id_orders",
+        ),
         Index("ix_refunds_user_id_order_id", "user_id", "order_id"),
     )
 
@@ -147,7 +159,7 @@ class Refund(Base):
         DateTime(timezone=True), nullable=True
     )
 
-    order: Mapped["Order"] = relationship(back_populates="refunds")
+    order: Mapped["Order"] = relationship(back_populates="refunds", foreign_keys=[order_id])
     user: Mapped["User"] = relationship(back_populates="refunds", foreign_keys=[user_id])
     approved_by_agent: Mapped["User | None"] = relationship(
         back_populates="approved_refunds", foreign_keys=[approved_by_agent_id]

@@ -8,10 +8,12 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     SmallInteger,
     String,
     Text,
+    UniqueConstraint,
     desc,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
@@ -38,6 +40,7 @@ class Conversation(Base):
 
     __tablename__ = "conversations"
     __table_args__ = (
+        UniqueConstraint("id", "user_id", name="uq_conversations_id_user_id"),
         Index("ix_conversations_user_id_last_message_at", "user_id", desc("last_message_at")),
         Index("ix_conversations_expires_at", "expires_at"),
     )
@@ -61,7 +64,9 @@ class Conversation(Base):
     messages: Mapped[list["Message"]] = relationship(
         back_populates="conversation", cascade="all, delete-orphan", passive_deletes=True
     )
-    tickets: Mapped[list["Ticket"]] = relationship(back_populates="conversation")
+    tickets: Mapped[list["Ticket"]] = relationship(
+        back_populates="conversation", foreign_keys="Ticket.conversation_id"
+    )
     ai_execution_logs: Mapped[list["AIExecutionLog"]] = relationship(back_populates="conversation")
 
 
@@ -100,6 +105,16 @@ class Ticket(Base):
 
     __tablename__ = "tickets"
     __table_args__ = (
+        ForeignKeyConstraint(
+            ["conversation_id", "user_id"],
+            ["conversations.id", "conversations.user_id"],
+            name="fk_tickets_conversation_id_user_id_conversations",
+        ),
+        ForeignKeyConstraint(
+            ["order_id", "user_id"],
+            ["orders.id", "orders.user_id"],
+            name="fk_tickets_order_id_user_id_orders",
+        ),
         Index("ix_tickets_status_created_at", "status", desc("created_at")),
         Index("ix_tickets_user_id", "user_id"),
         Index("ix_tickets_assigned_agent_id", "assigned_agent_id"),
@@ -129,12 +144,14 @@ class Ticket(Base):
     )
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
-    conversation: Mapped["Conversation"] = relationship(back_populates="tickets")
+    conversation: Mapped["Conversation"] = relationship(
+        back_populates="tickets", foreign_keys=[conversation_id]
+    )
     user: Mapped["User"] = relationship(back_populates="tickets", foreign_keys=[user_id])
     assigned_agent: Mapped["User | None"] = relationship(
         back_populates="assigned_tickets", foreign_keys=[assigned_agent_id]
     )
-    order: Mapped["Order | None"] = relationship(back_populates="tickets")
+    order: Mapped["Order | None"] = relationship(back_populates="tickets", foreign_keys=[order_id])
     ticket_messages: Mapped[list["TicketMessage"]] = relationship(
         back_populates="ticket", cascade="all, delete-orphan", passive_deletes=True
     )

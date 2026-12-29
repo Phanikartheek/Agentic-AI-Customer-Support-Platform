@@ -46,8 +46,8 @@
 - [x] Verified Docker Desktop `supportiq-db-1` (PostgreSQL 16.16 + `pgvector` 1.0.0), volume persistence across container recreation, and removed temporary `persistence_test` table
 - [x] Integrated SQLAlchemy 2.1 (`asyncpg`), connection pooling, `get_db()` session lifecycle, and `SELECT 1` readiness checks (`/health/ready`, `/api/v1/health/ready`)
 - [x] Implemented all 16 documented ORM models (`roles`, `users`, `products`, `orders`, `order_items`, `refunds`, `conversations`, `messages`, `tickets`, `ticket_messages`, `documents`, `document_chunks` with `tsvector` GIN, `embeddings` with `Vector(768)` HNSW, `feedback`, `audit_logs`, `ai_execution_logs`)
-- [x] Configured async Alembic, generated & applied initial migration (`57df5c18c613`), verified zero schema drift (`alembic check`), and tested `upgrade -> downgrade -> upgrade` on a disposable DB
-- [x] Verified 30/30 `pytest` tests passing, `ruff check`, `ruff format --check`, and `pip check`
+- [x] Configured async Alembic, generated & applied initial migration (`57df5c18c613`) and incremental customer-ownership migration (`a6996798858e` with composite FKs + `feedback` ownership trigger), verified zero schema drift (`alembic check`), and tested `upgrade -> downgrade -> upgrade` on isolated UUID-named disposable DBs
+- [x] Verified 35/35 `pytest` tests passing (including cross-customer negative write tests & disposable DB safety guards), `ruff check`, `ruff format --check`, and `pip check`
 - [x] Created [docs/MODULE_2_2_DATABASE_SETUP.md](./docs/MODULE_2_2_DATABASE_SETUP.md)
 
 - **Pending Tasks (Modules 2.3–10):**
@@ -75,7 +75,7 @@
 ## Known Limitations
 - Free-tier LLM APIs cannot sustain ShopEase's fictional 10,000 daily request volume; MVP is sized for **10 simulated concurrent demo users**.
 - OpenRouter uncredited accounts are capped at **50 RPD** (`20 RPM`).
-- Auth endpoints, AI/LLM integration, full RAG pipeline, frontend, and full-app Docker Compose remain pending.
+- Auth endpoints (JWT/RBAC read authorization), AI/LLM integration, full RAG pipeline, frontend, and full-app Docker Compose remain pending for Module 2.3+. (DB constraints enforce write-time ownership integrity, not authenticated read authorization.)
 - Log redaction uses pattern matching (`password`, `token`, `api_key`, `cookie`, `Bearer`, `AIza...`, `sk-...`) and omits query strings/headers, but unstructured secrets logged without key/prefix markers cannot be guaranteed 100% caught—developers must avoid logging raw payloads.
 
 ---

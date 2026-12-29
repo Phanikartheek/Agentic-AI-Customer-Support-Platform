@@ -80,8 +80,9 @@ Copy `.env.example` to `.env` (never commit `.env`):
 ## 6. Database Tables & Relationships (16 Tables)
 
 - **Identity & RBAC:** `roles` -> `users`
-- **Commerce:** `products`, `orders` (`user_id` -> `users.id`), `order_items` (`CASCADE` from `orders`), `refunds` (`user_id` and `approved_by_agent_id` both -> `users.id`)
-- **Conversations & Escalations:** `conversations` (30d retention) -> `messages` (`CASCADE`) -> `feedback` (`CASCADE`, `rating IN (-1, 1)`); `tickets` (`user_id` and `assigned_agent_id` -> `users.id`) -> `ticket_messages` (`CASCADE`)
+- **Commerce:** `products`, `orders` (`user_id` -> `users.id`, `uq_orders_id_user_id`), `order_items` (`CASCADE` from `orders`), `refunds` (`user_id` and `approved_by_agent_id` -> `users.id`; composite FK `(order_id, user_id)` -> `orders(id, user_id)`)
+- **Conversations & Escalations:** `conversations` (30d retention, `uq_conversations_id_user_id`) -> `messages` (`CASCADE`) -> `feedback` (`CASCADE`, `rating IN (-1, 1)`, trigger `trg_feedback_ownership_check` enforcing owner match); `tickets` (`user_id` and `assigned_agent_id` -> `users.id`; composite FKs to `conversations(id, user_id)` and `orders(id, user_id)`) -> `ticket_messages` (`CASCADE`)
+- **Authorization Boundary Note:** Database composite foreign keys and triggers enforce **write-time** referential ownership integrity, **not** authenticated read authorization. Authenticated JWT validation, RBAC, and read-query scoping (`user_id == current_user.id`) will be implemented in **Module 2.3**.
 - **RAG & Vectors:** `documents` -> `document_chunks` (`CASCADE`, generated `search_tsv` + GIN index) -> `embeddings` (`CASCADE`, `Vector(768)` + HNSW cosine index)
 - **Audit & Telemetry (90d retention):** `audit_logs`, `ai_execution_logs`
 
