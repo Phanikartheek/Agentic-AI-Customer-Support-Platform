@@ -36,6 +36,7 @@ def _enforce_auth_rate_limit(request: Request, route_key: str) -> None:
 
 
 async def get_current_user(
+    request: Request,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
     db: Annotated[AsyncSession, Depends(get_db)],
     settings: Annotated[Settings, Depends(get_settings)],
@@ -47,7 +48,14 @@ async def get_current_user(
             detail="Authentication credentials were not provided.",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    return await get_user_from_token(db, credentials.credentials, settings)
+    return await get_user_from_token(
+        db,
+        credentials.credentials,
+        settings,
+        session_factory=getattr(request.app.state, "db_session_factory", None),
+        request_id=getattr(request.state, "request_id", None),
+        ip_address=get_client_ip(request),
+    )
 
 
 @router.post(

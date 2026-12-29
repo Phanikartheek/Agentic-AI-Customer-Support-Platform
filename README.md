@@ -1,6 +1,6 @@
 # SupportIQ — Agentic AI Customer Support Platform
 
-> **Project Status:** **Module 2.3.1 Complete (Authentication & JWT)** — FastAPI foundation, PostgreSQL 16 + `pgvector` (16 ORM models & Alembic migrations), and customer authentication endpoints (`POST /api/v1/auth/register`, `POST /api/v1/auth/login`, `GET /api/v1/auth/me`) with Argon2 hashing, JWT validation, audit logging, rate limiting, and 41 passing automated tests. Full RBAC, deterministic order/refund/return services, AI/LLM, and Frontend remain pending.
+> **Project Status:** **Module 2.3.2 Complete (RBAC & Resource Ownership Authorization)** — FastAPI foundation, PostgreSQL 16 + `pgvector` (16 ORM models & Alembic migrations), customer JWT authentication (`/api/v1/auth/*`), and centralized RBAC + owner-scoped authorization dependencies (`customer`, `agent`, `admin`) with isolated audit logging. Commerce business endpoints, AI/LLM, and Frontend remain pending.
 > **Fictional Business Context:** ShopEase E-Commerce (10,000 fictional daily support requests; MVP demo scoped to **10 simulated concurrent users** on free-tier infrastructure using **100% synthetic data**).
 
 ---
@@ -50,6 +50,7 @@ SupportIQ is an end-to-end AI engineering portfolio project demonstrating how to
 | [LEARNING_GUIDE.md](./docs/LEARNING_GUIDE.md) | Beginner-friendly explanations & interview prep |
 | [MODULE_2_2_DATABASE_SETUP.md](./docs/MODULE_2_2_DATABASE_SETUP.md) | PostgreSQL, pgvector, SQLAlchemy & Alembic setup guide |
 | [MODULE_2_3_1_AUTHENTICATION.md](./docs/MODULE_2_3_1_AUTHENTICATION.md) | Authentication, JWT lifecycle, rate limiting & audit logging |
+| [MODULE_2_3_2_RBAC.md](./docs/MODULE_2_3_2_RBAC.md) | Centralized RBAC permission matrix & resource ownership authorization |
 | [PROGRESS.md](./PROGRESS.md) | Current module status, completed/pending tasks, next step |
 
 ---

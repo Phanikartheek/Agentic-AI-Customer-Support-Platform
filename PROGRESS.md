@@ -1,7 +1,7 @@
 # SupportIQ — Project Progress Tracker
 
-> **Current Module:** Module 2.3.1 — Authentication & JWT *(Complete)*
-> **Application Implementation Status:** **Module 2.3.1 Complete** (FastAPI foundation, Docker PostgreSQL 16.16 + pgvector 1.0.0, 16 ORM models & Alembic migrations, customer registration/login/me JWT endpoints with non-blocking Argon2 hashing, concurrent registration conflict handling, full JWT claim validation, audit logging, bucket-evicting rate limiting, and 48/48 pytest passing). Full RBAC, deterministic commerce services, AI/RAG, Frontend, and full-app Docker Compose remain pending.
+> **Current Module:** Module 2.3.2 — RBAC & Resource Ownership Authorization *(Complete)*
+> **Application Implementation Status:** **Module 2.3.2 Complete** (FastAPI foundation, Docker PostgreSQL 16.16 + pgvector 1.0.0, 16 ORM models & Alembic migrations, customer JWT auth endpoints, and centralized RBAC + resource ownership authorization with isolated audit logging). Deterministic commerce business APIs, AI/RAG, Frontend, and full-app Docker Compose remain pending.
 
 ---
 
@@ -56,10 +56,16 @@
 - [x] Implemented `POST /api/v1/auth/register`, `POST /api/v1/auth/login`, and `GET /api/v1/auth/me` with default `customer` role assignment
 - [x] Verified 48/48 `pytest` tests (including concurrent registration race, async executor responsiveness, malformed hash safety, full JWT claims, and rate-limiter bucket eviction), `ruff check`, `ruff format --check`, `pip check`, and `alembic check`
 - [x] Created [docs/MODULE_2_3_1_AUTHENTICATION.md](./docs/MODULE_2_3_1_AUTHENTICATION.md) and verified live `Register -> Login -> /auth/me` + `/health/ready` smoke test
+
+## Completed Tasks (Module 2.3.2 — RBAC & Resource Ownership)
+- [x] Implemented centralized deny-by-default role & permission matrix (`backend/app/core/permissions.py`)
+- [x] Implemented idempotent reference role seeding (`customer`, `agent`, `admin`), owner-scoped queries (including nested resources), and isolated denial audit logging (`backend/app/services/authorization_service.py`, `audit_service.py`)
+- [x] Implemented reusable FastAPI dependencies (`require_roles`, `require_permissions`, `require_customer`, `require_agent_or_admin`, `require_admin`, `require_resource_owner`, `require_owner_or_allowed_roles`)
+- [x] Created [docs/MODULE_2_3_2_RBAC.md](./docs/MODULE_2_3_2_RBAC.md) and verified 53/53 `pytest` tests, `ruff check`, `ruff format --check`, `pip check`, and `alembic check`
 - [x] Created [docs/MODULE_2_2_DATABASE_SETUP.md](./docs/MODULE_2_2_DATABASE_SETUP.md)
 
-- **Pending Tasks (Modules 2.3.2–10):**
-- [ ] **Module 2.3.2:** Full RBAC enforcement, synthetic data seeding & deterministic order/refund/return-window services
+- **Pending Tasks (Modules 2.3.3–10):**
+- [ ] **Module 2.3.3:** Synthetic data seeding & deterministic order/refund/return-window/ticket business APIs
 - [ ] **Module 3:** LLM Gateway (Gemini Free + OpenRouter fallback + prompt versioning)
 - [ ] **Module 4:** RAG ingestion & `pgvector` retrieval
 - [ ] **Module 5:** Hybrid search (`tsvector` + `pgvector`) & CPU cross-encoder reranking
@@ -83,10 +89,10 @@
 ## Known Limitations
 - Free-tier LLM APIs cannot sustain ShopEase's fictional 10,000 daily request volume; MVP is sized for **10 simulated concurrent demo users**.
 - OpenRouter uncredited accounts are capped at **50 RPD** (`20 RPM`).
-- Full multi-role RBAC enforcement, deterministic commerce services, AI/LLM integration, full RAG pipeline, frontend, and full-app Docker Compose remain pending for Module 2.3.2+. (DB constraints enforce write-time ownership integrity; read authorization & RBAC role guards will be completed in Module 2.3.2.)
+- Deterministic commerce business APIs, synthetic bulk seeding, AI/LLM integration, full RAG pipeline, frontend, and full-app Docker Compose remain pending for Module 2.3.3+.
 - Log redaction uses pattern matching (`password`, `token`, `api_key`, `cookie`, `Bearer`, `AIza...`, `sk-...`) and omits query strings/headers, but unstructured secrets logged without key/prefix markers cannot be guaranteed 100% caught—developers must avoid logging raw payloads.
 
 ---
 
 ## Next Implementation Step
-Begin **Module 2.3.2: RBAC Authorization, Synthetic Seeding & Deterministic Business Core** by adding role-based access guards, synthetic seed scripts, and deterministic order/refund/return-window APIs.
+Begin **Module 2.3.3: Synthetic Data Seeding & Deterministic Business Core** by implementing synthetic seed scripts and deterministic order tracking, refund status, return-window eligibility, and ticket APIs protected by Module 2.3.2 RBAC dependencies.

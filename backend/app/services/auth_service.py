@@ -4,9 +4,8 @@ import uuid
 
 from fastapi import HTTPException, status
 from sqlalchemy import select
-from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
 
 from app.core.config import Settings
@@ -24,7 +23,8 @@ from app.schemas.auth import (
     TokenResponse,
     UserSummary,
 )
-from app.services.audit_service import record_audit_event
+from app.services.audit_service import record_audit_event, record_isolated_audit_event
+from app.services.authorization_service import ensure_reference_roles
 
 
 def _normalize_email(email: str) -> str:
@@ -44,14 +44,9 @@ def to_user_summary(user: User) -> UserSummary:
 
 
 async def get_or_create_customer_role(db: AsyncSession) -> Role:
-    """Fetch the default 'customer' role, creating it idempotently if missing."""
-    stmt = (
-        pg_insert(Role)
-        .values(name="customer", description="Default SupportIQ customer role")
-        .on_conflict_do_nothing(index_elements=["name"])
-    )
-    await db.execute(stmt)
-    role = await db.scalar(select(Role).where(Role.name == "customer"))
+    """Fetch the default 'customer' role, initializing reference roles idempotently."""
+    roles = await ensure_reference_roles(db)
+    role = roles.get("customer")
     if role is None:
         raise RuntimeError("Failed to resolve default customer role.")
     return role
@@ -228,6 +223,10 @@ async def get_user_from_token(
     db: AsyncSession,
     token: str,
     settings: Settings,
+    *,
+    session_factory: async_sessionmaker[AsyncSession] | None = None,
+    request_id: str | None = None,
+    ip_address: str | None = None,
 ) -> User:
     """Decode JWT token and load the corresponding active User."""
     payload = decode_access_token(token, settings)
@@ -248,6 +247,16 @@ async def get_user_from_token(
             headers={"WWW-Authenticate": "Bearer"},
         )
     if not user.is_active:
+        await record_isolated_audit_event(
+            session_factory,
+            actor_user_id=user.id,
+            action="authz.inactive_account_rejected",
+            resource_type="user",
+            resource_id=str(user.id),
+            outcome="denied",
+            details_json={"request_id": request_id},
+            ip_address=ip_address,
+        )
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="User account is inactive.",
