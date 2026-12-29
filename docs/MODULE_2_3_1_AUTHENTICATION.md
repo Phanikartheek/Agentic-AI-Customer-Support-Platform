@@ -43,6 +43,8 @@ sequenceDiagram
 ## 2. JWT Lifecycle & Security Controls
 
 - **Algorithm & Claims:** `HS256` (configurable via `JWT_ALGORITHM`), requiring `sub` (user UUID), `role`, `iat`, `exp`, and `jti` (UUID).
+- **Non-Blocking Password Hashing:** Argon2id hashing and verification execute in a bounded `ThreadPoolExecutor` (`max_workers=4`) so CPU-intensive hashing does not block the asyncio event loop; malformed stored hashes fail safely as `False` -> `401`.
+- **Concurrent Registration Safety:** Duplicate-email checks are backed by PostgreSQL's `uq_users_email` constraint; concurrent race conditions catching `uq_users_email` return `409 Conflict` with a persisted `auth.register` (`denied`) audit log, while unrelated `IntegrityError`s are re-raised.
 - **Live DB Verification:** Every `GET /api/v1/auth/me` (and future protected endpoints) decodes the JWT with `PyJWT` and queries PostgreSQL for the live `User.is_active` and `Role.name`—preventing stale JWT claims from granting access after deactivation or role changes.
 - **Public Registration Hardening:** `RegisterRequest` uses `ConfigDict(extra="forbid")`, rejecting any injected `role` or `role_id` with `422`. The backend unconditionally assigns the `customer` role.
 - **Constant-Cost Timing & Generic Errors:** Unknown emails execute `verify_dummy_password()`, and both unknown-email and wrong-password attempts return `401 Unauthorized` (`"Invalid email or password."`, `WWW-Authenticate: Bearer`).
@@ -63,7 +65,7 @@ Required variables in `.env` (see `.env.example`):
 ## 4. Audit Logging & Rate Limiting
 
 - **Audit Persistence:** `auth.register` (`success`/`denied`) and `auth.login` (`success`/`denied`) are committed to `audit_logs` even when an authentication request fails and raises `401`/`403`/`409`.
-- **Rate Limiting:** `SlidingWindowRateLimiter` tracks per-IP/per-route hits and returns `429 Too Many Requests` with `Retry-After`.
+- **Rate Limiting:** `SlidingWindowRateLimiter` tracks per-IP/per-route hits, periodically evicts expired/empty buckets to prevent unbounded memory growth, and returns `429 Too Many Requests` with `Retry-After`.
 
 ---
 

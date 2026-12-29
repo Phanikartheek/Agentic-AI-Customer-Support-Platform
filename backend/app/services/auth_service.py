@@ -5,6 +5,7 @@ import uuid
 from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -12,9 +13,9 @@ from app.core.config import Settings
 from app.core.security import (
     create_access_token,
     decode_access_token,
-    hash_password,
-    verify_dummy_password,
-    verify_password,
+    hash_password_async,
+    verify_dummy_password_async,
+    verify_password_async,
 )
 from app.models.user import Role, User
 from app.schemas.auth import (
@@ -56,6 +57,17 @@ async def get_or_create_customer_role(db: AsyncSession) -> Role:
     return role
 
 
+def _is_duplicate_email_error(exc: IntegrityError) -> bool:
+    """Return True only when IntegrityError is caused by unique email constraint."""
+    orig = exc.orig
+    constraint_name = getattr(orig, "constraint_name", None)
+    if not constraint_name and getattr(orig, "__cause__", None) is not None:
+        constraint_name = getattr(orig.__cause__, "constraint_name", None)
+    if constraint_name == "uq_users_email":
+        return True
+    return "uq_users_email" in str(exc)
+
+
 async def register_customer(
     db: AsyncSession,
     payload: RegisterRequest,
@@ -81,15 +93,35 @@ async def register_customer(
         )
 
     customer_role = await get_or_create_customer_role(db)
+    password_hash = await hash_password_async(payload.password)
     user = User(
         role_id=customer_role.id,
         email=normalized_email,
-        password_hash=hash_password(payload.password),
+        password_hash=password_hash,
         full_name=payload.full_name,
         is_active=True,
     )
     db.add(user)
-    await db.flush()
+    try:
+        await db.flush()
+    except IntegrityError as exc:
+        await db.rollback()
+        if _is_duplicate_email_error(exc):
+            await record_audit_event(
+                db,
+                action="auth.register",
+                resource_type="user",
+                outcome="denied",
+                details_json={"reason": "duplicate_email"},
+                ip_address=ip_address,
+            )
+            await db.commit()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="An account with this email already exists.",
+            ) from exc
+        raise
+
     await db.refresh(user, attribute_names=["role"])
 
     await record_audit_event(
@@ -119,7 +151,7 @@ async def authenticate_user(
     )
 
     if user is None:
-        verify_dummy_password(payload.password)
+        await verify_dummy_password_async(payload.password)
         await record_audit_event(
             db,
             action="auth.login",
@@ -135,7 +167,7 @@ async def authenticate_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    if not verify_password(payload.password, user.password_hash):
+    if not await verify_password_async(payload.password, user.password_hash):
         await record_audit_event(
             db,
             actor_user_id=user.id,

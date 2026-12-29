@@ -1,18 +1,31 @@
 """Automated tests for authentication, JWT, audit logging, rate limiting, and Swagger."""
 
 import asyncio
+import time
+import uuid
 from collections.abc import AsyncGenerator
 
+import httpx
+import jwt
 import pytest
 import pytest_asyncio
 from app.core.config import Settings
-from app.core.security import create_access_token
+from app.core.rate_limit import SlidingWindowRateLimiter
+from app.core.security import (
+    create_access_token,
+    decode_access_token,
+    hash_password_async,
+    verify_password_async,
+)
 from app.db.session import create_db_engine, create_session_factory
 from app.main import create_app
 from app.models.audit import AuditLog
 from app.models.user import Role, User
+from app.services.auth_service import _is_duplicate_email_error
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from tests.test_database import _get_admin_db_url, _run_alembic, disposable_database
 
@@ -357,3 +370,160 @@ def test_me_enforces_live_db_status_and_role(
             },
         )
         assert login_inactive.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_concurrent_duplicate_registrations_and_audit_persistence(
+    auth_app_env: tuple[Settings, str],
+) -> None:
+    """Verify concurrent duplicate registrations yield one 201, four 409s, and audit logs."""
+    settings, _ = auth_app_env
+    app = create_app(settings=settings)
+    target_email = f"race_{uuid.uuid4().hex[:8]}@shopease.synthetic"
+
+    engine = create_db_engine(settings)
+    app.state.db_engine = engine
+    app.state.db_session_factory = create_session_factory(engine)
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as ac:
+            responses = await asyncio.gather(
+                *(
+                    ac.post(
+                        "/api/v1/auth/register",
+                        json={
+                            "email": target_email,
+                            "password": "SyntheticPass123",
+                            "full_name": "Race User",
+                        },
+                    )
+                    for _ in range(5)
+                )
+            )
+        statuses = sorted(r.status_code for r in responses)
+        assert statuses == [201, 409, 409, 409, 409]
+
+        factory = create_session_factory(engine)
+        async with factory() as session:
+            denied_count = len(
+                (
+                    await session.scalars(
+                        select(AuditLog).where(
+                            AuditLog.action == "auth.register",
+                            AuditLog.outcome == "denied",
+                        )
+                    )
+                ).all()
+            )
+            assert denied_count >= 4
+    finally:
+        await engine.dispose()
+
+    # Unrelated IntegrityError must not be misclassified as duplicate email
+    unrelated_err = IntegrityError("stmt", {}, Exception("fk_users_role_id_roles"))
+    assert _is_duplicate_email_error(unrelated_err) is False
+
+
+@pytest.mark.asyncio
+async def test_async_password_hashing_does_not_block_event_loop() -> None:
+    """Verify Argon2 hashing runs in executor without stalling concurrent event-loop ticks."""
+    ticks = 0
+    stop = False
+
+    async def _ticker() -> None:
+        nonlocal ticks
+        while not stop:
+            ticks += 1
+            await asyncio.sleep(0.005)
+
+    ticker_task = asyncio.create_task(_ticker())
+    try:
+        hashed = await hash_password_async("SyntheticPass123")
+        assert await verify_password_async("SyntheticPass123", hashed) is True
+    finally:
+        stop = True
+        await ticker_task
+
+    assert ticks >= 1
+
+
+@pytest.mark.asyncio
+async def test_malformed_stored_password_hash_returns_401_safely(
+    auth_app_env: tuple[Settings, str],
+) -> None:
+    """Verify malformed DB password hashes fail verification cleanly without 500."""
+    assert await verify_password_async("SyntheticPass123", "malformed-not-argon2") is False
+
+    settings, _ = auth_app_env
+    app = create_app(settings=settings)
+    email = f"malformed_{uuid.uuid4().hex[:8]}@shopease.synthetic"
+
+    with TestClient(app) as client:
+        reg = client.post(
+            "/api/v1/auth/register",
+            json={"email": email, "password": "SyntheticPass123", "full_name": "Bad Hash"},
+        )
+        assert reg.status_code == 201
+
+    engine = create_db_engine(settings)
+    try:
+        factory = create_session_factory(engine)
+        async with factory() as session:
+            user = await session.scalar(select(User).where(User.email == email))
+            assert user is not None
+            user.password_hash = "corrupted_hash_string"
+            await session.commit()
+    finally:
+        await engine.dispose()
+
+    with TestClient(app) as client:
+        resp = client.post(
+            "/api/v1/auth/login",
+            json={"email": email, "password": "SyntheticPass123"},
+        )
+        assert resp.status_code == 401
+        assert "corrupted_hash_string" not in resp.text
+
+
+def test_jwt_requires_all_documented_claims_and_login_min_password(
+    auth_app_env: tuple[Settings, str],
+) -> None:
+    """Verify JWT rejects tokens missing role/jti and /login rejects <8 char passwords."""
+    settings, _ = auth_app_env
+    now = int(time.time())
+
+    assert settings.jwt_secret_key is not None
+    missing_role = jwt.encode(
+        {"sub": str(uuid.uuid4()), "iat": now, "exp": now + 300, "jti": str(uuid.uuid4())},
+        settings.jwt_secret_key,
+        algorithm=settings.jwt_algorithm,
+    )
+    missing_jti = jwt.encode(
+        {"sub": str(uuid.uuid4()), "iat": now, "exp": now + 300, "role": "customer"},
+        settings.jwt_secret_key,
+        algorithm=settings.jwt_algorithm,
+    )
+    for bad_token in (missing_role, missing_jti):
+        with pytest.raises(HTTPException) as exc_info:
+            decode_access_token(bad_token, settings)
+        assert exc_info.value.status_code == 401
+
+    app = create_app(settings=settings)
+    with TestClient(app) as client:
+        short_pw = client.post(
+            "/api/v1/auth/login",
+            json={"email": "someone@shopease.synthetic", "password": "short"},
+        )
+        assert short_pw.status_code == 422
+
+
+def test_rate_limiter_evicts_expired_buckets() -> None:
+    """Verify expired IP buckets are cleaned up so memory does not grow indefinitely."""
+    limiter = SlidingWindowRateLimiter(max_requests=2, window_seconds=1)
+    limiter.check("auth.login:10.0.0.1")
+    limiter.check("auth.login:10.0.0.2")
+    assert limiter.active_bucket_count == 2
+
+    removed = limiter.cleanup_expired(now=time.monotonic() + 2.0)
+    assert removed == 2
+    assert limiter.active_bucket_count == 0

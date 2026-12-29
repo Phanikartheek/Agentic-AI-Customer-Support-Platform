@@ -1,7 +1,7 @@
 # SupportIQ — Project Progress Tracker
 
 > **Current Module:** Module 2.3.1 — Authentication & JWT *(Complete)*
-> **Application Implementation Status:** **Module 2.3.1 Complete** (FastAPI foundation, Docker PostgreSQL 16.16 + pgvector 1.0.0, 16 ORM models & Alembic migrations, customer registration/login/me JWT endpoints with Argon2 hashing, audit logging, sliding-window rate limiting, and 43/43 pytest passing). Full RBAC, deterministic commerce services, AI/RAG, Frontend, and full-app Docker Compose remain pending.
+> **Application Implementation Status:** **Module 2.3.1 Complete** (FastAPI foundation, Docker PostgreSQL 16.16 + pgvector 1.0.0, 16 ORM models & Alembic migrations, customer registration/login/me JWT endpoints with non-blocking Argon2 hashing, concurrent registration conflict handling, full JWT claim validation, audit logging, bucket-evicting rate limiting, and 48/48 pytest passing). Full RBAC, deterministic commerce services, AI/RAG, Frontend, and full-app Docker Compose remain pending.
 
 ---
 
@@ -54,7 +54,7 @@
 - [x] Implemented Argon2id password hashing, JWT creation/validation, and Swagger `HTTPBearer` integration (`backend/app/core/security.py`)
 - [x] Implemented sliding-window rate limiting (`backend/app/core/rate_limit.py`) and audit logging (`backend/app/services/audit_service.py`)
 - [x] Implemented `POST /api/v1/auth/register`, `POST /api/v1/auth/login`, and `GET /api/v1/auth/me` with default `customer` role assignment
-- [x] Verified 43/43 `pytest` tests, `ruff check`, `ruff format --check`, `pip check`, and `alembic check`
+- [x] Verified 48/48 `pytest` tests (including concurrent registration race, async executor responsiveness, malformed hash safety, full JWT claims, and rate-limiter bucket eviction), `ruff check`, `ruff format --check`, `pip check`, and `alembic check`
 - [x] Created [docs/MODULE_2_3_1_AUTHENTICATION.md](./docs/MODULE_2_3_1_AUTHENTICATION.md) and verified live `Register -> Login -> /auth/me` + `/health/ready` smoke test
 - [x] Created [docs/MODULE_2_2_DATABASE_SETUP.md](./docs/MODULE_2_2_DATABASE_SETUP.md)
 
