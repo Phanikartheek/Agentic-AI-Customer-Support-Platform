@@ -10,7 +10,7 @@ from app.core.security import create_access_token
 from app.db.session import create_db_engine, create_session_factory
 from app.main import create_app
 from app.models.audit import AuditLog
-from app.models.user import User
+from app.models.user import Role, User
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
@@ -180,6 +180,25 @@ def test_login_invalid_credentials_and_protected_me_failures(
         assert exp_resp.status_code == 401
         assert exp_resp.headers.get("WWW-Authenticate") == "Bearer"
 
+    async def _verify_denied_login_audit() -> None:
+        engine = create_db_engine(settings)
+        try:
+            factory = create_session_factory(engine)
+            async with factory() as session:
+                denied = (
+                    await session.scalars(
+                        select(AuditLog).where(
+                            AuditLog.action == "auth.login",
+                            AuditLog.outcome == "denied",
+                        )
+                    )
+                ).all()
+                assert len(denied) >= 2
+        finally:
+            await engine.dispose()
+
+    asyncio.run(_verify_denied_login_audit())
+
 
 def test_weak_password_validation_and_swagger_bearer_schema(
     auth_app_env: tuple[Settings, str],
@@ -245,3 +264,96 @@ def test_production_rejects_weak_jwt_secret() -> None:
             app_debug=False,
             jwt_secret_key="replace_with_long_random_secret_key",
         )
+
+
+def test_register_rejects_privileged_role_field(
+    auth_app_env: tuple[Settings, str],
+) -> None:
+    """Verify public /register rejects extra 'role' or 'role_id' fields with 422."""
+    settings, _ = auth_app_env
+    app = create_app(settings=settings)
+
+    with TestClient(app) as client:
+        resp = client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": "priv.attempt@shopease.synthetic",
+                "password": "SyntheticPass123",
+                "full_name": "Privilege Attempt",
+                "role": "admin",
+            },
+        )
+        assert resp.status_code == 422
+        assert "admin" not in resp.text
+
+
+def test_me_enforces_live_db_status_and_role(
+    auth_app_env: tuple[Settings, str],
+) -> None:
+    """Verify /auth/me reads live is_active and role from PostgreSQL on every request."""
+    settings, _ = auth_app_env
+    app = create_app(settings=settings)
+
+    with TestClient(app) as client:
+        reg = client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": "live.check@shopease.synthetic",
+                "password": "SyntheticPass123",
+                "full_name": "Live Check",
+            },
+        )
+        assert reg.status_code == 201
+
+        login = client.post(
+            "/api/v1/auth/login",
+            json={
+                "email": "live.check@shopease.synthetic",
+                "password": "SyntheticPass123",
+            },
+        )
+        assert login.status_code == 200
+        token = login.json()["access_token"]
+
+    async def _mutate_user(make_inactive: bool, new_role_name: str | None = None) -> None:
+        engine = create_db_engine(settings)
+        try:
+            factory = create_session_factory(engine)
+            async with factory() as session:
+                user = await session.scalar(
+                    select(User).where(User.email == "live.check@shopease.synthetic")
+                )
+                assert user is not None
+                user.is_active = not make_inactive
+                if new_role_name:
+                    role = await session.scalar(select(Role).where(Role.name == new_role_name))
+                    if role is None:
+                        role = Role(name=new_role_name, description="Audit test role")
+                        session.add(role)
+                        await session.flush()
+                    user.role_id = role.id
+                await session.commit()
+        finally:
+            await engine.dispose()
+
+    # Change role in DB: /auth/me must reflect DB role, not stale JWT role
+    asyncio.run(_mutate_user(make_inactive=False, new_role_name="agent"))
+    with TestClient(app) as client:
+        me_agent = client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {token}"})
+        assert me_agent.status_code == 200
+        assert me_agent.json()["role"] == "agent"
+
+    # Deactivate user in DB: /auth/me must reject with 403 even with valid unexpired JWT
+    asyncio.run(_mutate_user(make_inactive=True))
+    with TestClient(app) as client:
+        me_inactive = client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {token}"})
+        assert me_inactive.status_code == 403
+
+        login_inactive = client.post(
+            "/api/v1/auth/login",
+            json={
+                "email": "live.check@shopease.synthetic",
+                "password": "SyntheticPass123",
+            },
+        )
+        assert login_inactive.status_code == 403
