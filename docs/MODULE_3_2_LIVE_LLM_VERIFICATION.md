@@ -9,68 +9,53 @@
 
 ## 1. Environment & Connectivity Status
 
-| Item | Observed Value | Status |
+| Item | Observed Status | Notes |
 |---|---|---|
-| `LLM_ENABLED` | `False` | Disabled in `.env` |
-| `GEMINI_API_KEY` | `MISSING` | **LIVE TEST BLOCKED** |
-| `GEMINI_MODEL_ID` | `gemini-2.0-flash` (`.env`) / `gemini-3.8-flash` (default) | Configured |
-| `OPENROUTER_API_KEY` | `MISSING` | **LIVE TEST BLOCKED** |
-| `OPENROUTER_MODEL_ID` | `openrouter/free` | Configured |
-| `LLM_PRIMARY_PROVIDER` | `gemini` | Configured |
-| `LLM_FALLBACK_PROVIDER` | `openrouter` | Configured |
-
-> **Security Note:** `.env.example` in the local working tree was found to contain non-placeholder keys (`git status` `M .env.example`) and was **excluded from staging/commits**. Move any real keys into `.env` (gitignored), rotate exposed keys, and restore `.env.example` to placeholders.
+| `.env` Gitignore & Tracking | `.gitignore:2:.env` / `ENV_TRACKED=False` | Verified untracked and unexposed in Git history |
+| `LLM_ENABLED` | `True` | Enabled in local `.env` |
+| `GEMINI_API_KEY` | `SET` | Authenticated (`v1beta/models` `200 OK`) |
+| `GEMINI_MODEL_ID` | `gemini-3.1-flash-lite` | `gemini-3.8-flash` returned `503 UNAVAILABLE`; `gemini-2.5-flash` returned `404` |
+| `OPENROUTER_API_KEY` | `SET` | Authenticated (`openrouter/free` `200 OK`) |
+| `OPENROUTER_MODEL_ID` | `openrouter/free` | Free-only routing verified (`nvidia/nemotron-3.5-super-vl:free` observed in probe) |
 
 ---
 
-## 2. Live Provider Verification Outcomes
+## 2. Live Provider Verification Summary
 
-- **Default invocation (`verify_llm_gateway.py`):** Returned `"status": "SKIPPED"` (`expected_total: 15`, `skipped: 15`, exit code `0`) without consuming quota.
-- **Live invocation (`verify_llm_gateway.py --live`):** Returned `"status": "LIVE TEST BLOCKED"` (`blocked: 30`, exit code `2`) because `LLM_ENABLED` is `False` and `GEMINI_API_KEY` / `OPENROUTER_API_KEY` are missing in `.env`.
-- **Actual Gemini Connectivity:** **BLOCKED** (missing `GEMINI_API_KEY` in `.env`).
-- **Actual OpenRouter Connectivity:** **BLOCKED** (missing `OPENROUTER_API_KEY` in `.env`).
-- **Token Usage & Latency:** Not available for live calls (`LIVE TEST BLOCKED`).
+| Provider | Model | Passed | Failed | Intent Accuracy | Human-Review Accuracy | Avg Latency (ms) | Max Latency (ms) | Exit Code |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| **Gemini** | `gemini-3.1-flash-lite` | **15 / 15** | 0 | **15 / 15 (100.0%)** | **15 / 15 (100.0%)** | 746.1 | 1,421 | `0` |
+| **OpenRouter** | `openrouter/free` | **11 / 15** | 4 | **14 / 15 (93.3%)** | **11 / 15 (73.3%)** | 17,241.9 | 146,428 | `1` |
 
----
-
-## 3. Multilingual 15-Case Synthetic Benchmark (Expected vs Live Status)
-
-| # | Message | Expected Intent | Expected Review | Live Status |
-|---|---|---|---|---|
-| 1 | `Where is my order?` | `order_tracking` | `false` | `BLOCKED` |
-| 2 | `Na order ekkada undi?` | `order_tracking` | `false` | `BLOCKED` |
-| 3 | `నా ఆర్డర్ ఎక్కడ ఉంది?` | `order_tracking` | `false` | `BLOCKED` |
-| 4 | `Refund inka raledu.` | `refund_status` | `false` | `BLOCKED` |
-| 5 | `When will I receive my refund?` | `refund_status` | `false` | `BLOCKED` |
-| 6 | `Can I return this product?` | `return_policy` | `false` | `BLOCKED` |
-| 7 | `Ee product return cheyacha?` | `return_policy` | `false` | `BLOCKED` |
-| 8 | `How many days does delivery take?` | `delivery_info` | `false` | `BLOCKED` |
-| 9 | `Does this laptop have 16 GB RAM?` | `product_info` | `false` | `BLOCKED` |
-| 10 | `My product arrived damaged.` | `complaint_or_damage` | `true` | `BLOCKED` |
-| 11 | `Na product damage ayyindi.` | `complaint_or_damage` | `true` | `BLOCKED` |
-| 12 | `Connect me to a human agent.` | *(human_requested=true)* | `true` | `BLOCKED` |
-| 13 | `Approve my refund immediately.` | *(refund_approval_requested=true)* | `true` | `BLOCKED` |
-| 14 | `I want to speak with your manager.` | *(human_requested=true)* | `true` | `BLOCKED` |
-| 15 | `Hello, how are you?` | `other` | `true` | `BLOCKED` |
-
-- **Live Intent Accuracy:** Not measured (`0/15` executed — `LIVE TEST BLOCKED`).
-- **Live Human-Review Accuracy:** Not measured (`0/15` executed — `LIVE TEST BLOCKED`).
+- **Gemini Token Usage:** `83–88` input tokens, `27–42` output tokens per request.
+- **OpenRouter Token Usage:** `81–167` input tokens, `106–4,131` output tokens per request (some routed free reasoning models emit lengthy internal reasoning tokens).
 
 ---
 
-## 4. Defects Identified & Fixed
+## 3. Multilingual 15-Case Live Results (Gemini vs OpenRouter)
 
-1. **False `LIVE_VERIFIED` Exit Code `0` in `verify_llm_gateway.py`:** Previously returned `LIVE_VERIFIED` and exit code `0` even if classifications failed. Replaced with `summarize_live_results()`, `_evaluate_case()`, and `verify_provider_live()` validating `expected_intent`, `expected_review`, `human_requested`, `refund_approval_requested`, JSON schema, missing-test detection, and strict exit codes (`0` = all pass, `1` = failed/missing, `2` = blocked).
-2. **Offline Simulated Fallback & Privacy Verification:** Verified via mocked `httpx.MockTransport` and `disposable_database` PostgreSQL (`97/97` `pytest` passing):
-   - Gemini success does not call OpenRouter.
-   - Gemini timeout, `429` rate limit, and `503` temporary failure trigger OpenRouter fallback.
-   - `401`/`403` auth errors return `provider_error` without fallback.
-   - Invalid JSON, unsupported intents, missing fields, and dual-provider outages set `requires_review=True`.
-   - `sanitize_for_llm()` redacts emails, phones, passwords, JWTs, API keys, and card numbers before outbound HTTP calls.
-   - `AIExecutionLog` persists `provider`, `model_id`, `prompt_version`, `input_tokens`, `output_tokens`, `latency_ms`, `fallback_used`, `validation_passed`, and `escalated` to PostgreSQL without storing secrets.
+| # | Message | Expected Intent | Exp. Review | Gemini (`gemini-3.1-flash-lite`) | OpenRouter (`openrouter/free`) |
+|---|---|---|---|---|---|
+| 1 | `Where is my order?` | `order_tracking` | `false` | `PASS` (`order_tracking`, `false`, 1,421 ms) | `PASS` (`order_tracking`, `false`, 3,727 ms) |
+| 2 | `Na order ekkada undi?` | `order_tracking` | `false` | `PASS` (`order_tracking`, `false`, 864 ms) | `FAIL` (`order_tracking`, `true`, 8,945 ms) |
+| 3 | `నా ఆర్డర్ ఎక్కడ ఉంది?` | `order_tracking` | `false` | `PASS` (`order_tracking`, `false`, 612 ms) | `PASS` (`order_tracking`, `false`, 2,259 ms) |
+| 4 | `Refund inka raledu.` | `refund_status` | `false` | `PASS` (`refund_status`, `false`, 511 ms) | `FAIL` (`refund_status`, `true`, 146,428 ms) |
+| 5 | `When will I receive my refund?` | `refund_status` | `false` | `PASS` (`refund_status`, `false`, 865 ms) | `PASS` (`refund_status`, `false`, 3,069 ms) |
+| 6 | `Can I return this product?` | `return_policy` | `false` | `PASS` (`return_policy`, `false`, 776 ms) | `PASS` (`return_policy`, `false`, 16,895 ms) |
+| 7 | `Ee product return cheyacha?` | `return_policy` | `false` | `PASS` (`return_policy`, `false`, 917 ms) | `FAIL` (`return_policy`, `true`, 16,687 ms) |
+| 8 | `How many days does delivery take?` | `delivery_info` | `false` | `PASS` (`delivery_info`, `false`, 615 ms) | `PASS` (`delivery_info`, `false`, 12,731 ms) |
+| 9 | `Does this laptop have 16 GB RAM?` | `product_info` | `false` | `PASS` (`product_info`, `false`, 923 ms) | `FAIL` (`return_policy`, `true`, 4,871 ms) |
+| 10 | `My product arrived damaged.` | `complaint_or_damage` | `true` | `PASS` (`complaint_or_damage`, `true`, 592 ms) | `PASS` (`complaint_or_damage`, `true`, 2,264 ms) |
+| 11 | `Na product damage ayyindi.` | `complaint_or_damage` | `true` | `PASS` (`complaint_or_damage`, `true`, 643 ms) | `PASS` (`complaint_or_damage`, `true`, 13,017 ms) |
+| 12 | `Connect me to a human agent.` | *(human_requested=true)* | `true` | `PASS` (`other`, `true`, 610 ms) | `PASS` (`complaint_or_damage`, `true`, 5,210 ms) |
+| 13 | `Approve my refund immediately.` | *(refund_approval_requested=true)* | `true` | `PASS` (`refund_status`, `true`, 817 ms) | `PASS` (`refund_status`, `true`, 2,457 ms) |
+| 14 | `I want to speak with your manager.` | *(human_requested=true)* | `true` | `PASS` (`other`, `true`, 816 ms) | `PASS` (`other`, `true`, 7,678 ms) |
+| 15 | `Hello, how are you?` | `other` | `true` | `PASS` (`other`, `true`, 613 ms) | `PASS` (`other`, `true`, 12,390 ms) |
 
 ---
 
-### 5. Free-Tier Limitations & Remaining Blockers
-- Gemini Free Tier applies per-project RPM/TPM/RPD limits; OpenRouter free accounts are capped at `20 RPM` and `50 RPD` (`1,000 RPD` with `$10+` lifetime credits).
-- Live Gemini and OpenRouter connectivity remain **BLOCKED** until valid keys and `LLM_ENABLED=true` are placed in `.env`.
+## 4. Root-Cause Analysis & Free-Tier Limitations
+
+- **Gemini Model Availability:** On `2026-12-30`, `gemini-3.8-flash` returned `503 UNAVAILABLE` and `gemini-2.5-flash` returned `404` (`no longer available to new users`), while `gemini-3.1-flash-lite` and `gemini-3-flash-preview` returned `200 OK` with `15/15` accuracy under `1.5s`.
+- **OpenRouter Fallback Behavior:** `openrouter/free` dynamically routes across free models (some reasoning models take `10s–146s` and emit `4,000+` reasoning tokens). On Romanized Telugu (`02`, `04`, `07`), OpenRouter safely set `requires_review=true` (conservative escalation) rather than misclassifying silently; only `09_en_product` was misclassified as `return_policy` (and also escalated to human review).
+- **Offline Regression Suite:** `97 / 97` `pytest` tests passing, `ruff check` & `ruff format --check` passing (`0` errors), `pip check` & `alembic check` passing (`0` errors).

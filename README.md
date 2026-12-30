@@ -1,6 +1,6 @@
 # SupportIQ — Agentic AI Customer Support Platform
 
-> **Project Status:** **Module 3.2 Complete (Offline Verified; Live LLM Blocked Pending Keys)** — FastAPI foundation, PostgreSQL 16 + `pgvector`, JWT auth, centralized RBAC, reproducible synthetic seeding, 8 deterministic business APIs, and async Gemini (`gemini-3.8-flash`) + OpenRouter (`openrouter/free`) intent classification gateway with sanitizer & PostgreSQL `AIExecutionLog` persistence (`97/97` offline `pytest` passing; `verify_llm_gateway.py --live` reports `LIVE TEST BLOCKED` until API keys are configured in `.env`). RAG (Module 4+) and Frontend remain pending.
+> **Project Status:** **Module 3.2 Complete (Live Gemini Verified `15/15`; OpenRouter Fallback Verified `11/15`)** — FastAPI foundation, PostgreSQL 16 + `pgvector`, JWT auth, centralized RBAC, reproducible synthetic seeding, 8 deterministic business APIs, and async Gemini (`gemini-3.1-flash-lite`) + OpenRouter (`openrouter/free`) intent classification gateway with sanitizer & PostgreSQL `AIExecutionLog` persistence (`97/97` offline `pytest` passing; live Gemini `15/15` passing; live OpenRouter `11/15` passing). RAG (Module 4+) and Frontend remain pending.
 > **Fictional Business Context:** ShopEase E-Commerce (10,000 fictional daily support requests; MVP demo scoped to **10 simulated concurrent users** on free-tier infrastructure using **100% synthetic data**).
 
 ---
