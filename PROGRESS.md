@@ -1,7 +1,7 @@
 # SupportIQ — Project Progress Tracker
 
-> **Current Module:** Module 2.2 — PostgreSQL, SQLAlchemy, pgvector & Alembic *(Complete)*
-> **Application Implementation Status:** **Module 2.2 Complete** (FastAPI foundation, Docker PostgreSQL 16.16 + pgvector 1.0.0, 16 SQLAlchemy ORM models, Alembic migrations, DB readiness endpoints, 30/30 pytest passing). Auth routes, AI/RAG pipelines, Frontend, and full Docker app stack remain pending.
+> **Current Module** · Module 2.3.3 Phase B · Business APIs implemented
+> **Implementation status** · The backend now supports authenticated order tracking, refund estimates, return checks and ticket workflows. AI integration, frontend and deployment remain pending.
 
 ---
 
@@ -48,10 +48,35 @@
 - [x] Implemented all 16 documented ORM models (`roles`, `users`, `products`, `orders`, `order_items`, `refunds`, `conversations`, `messages`, `tickets`, `ticket_messages`, `documents`, `document_chunks` with `tsvector` GIN, `embeddings` with `Vector(768)` HNSW, `feedback`, `audit_logs`, `ai_execution_logs`)
 - [x] Configured async Alembic, generated & applied initial migration (`57df5c18c613`), customer-ownership migration (`a6996798858e`), and message/conversation feedback-update guard migration (`d9a9976c452f`), verified zero schema drift (`alembic check`), and tested `upgrade -> downgrade -> upgrade` on isolated UUID-named disposable DBs
 - [x] Verified 36/36 `pytest` tests passing (including cross-customer write/update negative tests & disposable DB safety guards), `ruff check`, `ruff format --check`, and `pip check`
+
+## Completed Tasks (Module 2.3.1 — Authentication & JWT)
+- [x] Installed `PyJWT==2.15.1`, `pwdlib[argon2]==0.4.2`, and `email-validator==2.4.0` in `.venv` (`pip check` passed)
+- [x] Implemented Argon2id password hashing, JWT creation/validation, and Swagger `HTTPBearer` integration (`backend/app/core/security.py`)
+- [x] Implemented sliding-window rate limiting (`backend/app/core/rate_limit.py`) and audit logging (`backend/app/services/audit_service.py`)
+- [x] Implemented `POST /api/v1/auth/register`, `POST /api/v1/auth/login`, and `GET /api/v1/auth/me` with default `customer` role assignment
+- [x] Verified 48/48 `pytest` tests (including concurrent registration race, async executor responsiveness, malformed hash safety, full JWT claims, and rate-limiter bucket eviction), `ruff check`, `ruff format --check`, `pip check`, and `alembic check`
+- [x] Created [docs/MODULE_2_3_1_AUTHENTICATION.md](./docs/MODULE_2_3_1_AUTHENTICATION.md) and verified live `Register -> Login -> /auth/me` + `/health/ready` smoke test
+
+## Completed Tasks (Module 2.3.2 — RBAC & Resource Ownership)
+- [x] Implemented centralized deny-by-default role & permission matrix (`backend/app/core/permissions.py`)
+- [x] Implemented idempotent reference role seeding (`customer`, `agent`, `admin`), owner-scoped queries (including nested resources), and isolated denial audit logging (`backend/app/services/authorization_service.py`, `audit_service.py`)
+- [x] Implemented reusable FastAPI dependencies (`require_roles`, `require_permissions`, `require_customer`, `require_agent_or_admin`, `require_admin`, `require_resource_owner`, `require_owner_or_allowed_roles`)
+- [x] Created [docs/MODULE_2_3_2_RBAC.md](./docs/MODULE_2_3_2_RBAC.md) and verified 53/53 `pytest` tests, `ruff check`, `ruff format --check`, `pip check`, and `alembic check`
+
+## Completed Tasks (Module 2.3.3 Phase A — Synthetic Data & Authorization Polish)
+- [x] Added owner-scoped `order_number`/`refund_number` lookups, strict `require_customer_resource_owner`, and unknown-role denial
+- [x] Implemented `backend/app/seeding/` (`small`, `standard`, `large` profiles, `seed=42`, `Faker("en_IN")`, 13 deterministic demo scenarios, `validators.py`, `backend/scripts/seed_data.py` CLI)
+- [x] Verified `--dry-run`, idempotent `standard` population (`5,000` orders, `12,487` items, `750` refunds, `2,000` conversations, `10,249` messages, `500` tickets, `1,833` ticket messages, `1,000` feedback), and `--validate-only`
+- [x] Created [docs/MODULE_2_3_3_SYNTHETIC_DATA.md](./docs/MODULE_2_3_3_SYNTHETIC_DATA.md) and verified 57/57 `pytest` tests, `ruff check`, `ruff format --check`, `pip check`, and `alembic check`
 - [x] Created [docs/MODULE_2_2_DATABASE_SETUP.md](./docs/MODULE_2_2_DATABASE_SETUP.md)
 
-- **Pending Tasks (Modules 2.3–10):**
-- [ ] **Module 2.3:** JWT/RBAC authentication, synthetic data seeding & deterministic order/refund/return-window services
+## Module 2.3.3 Phase B
+
+- [x] Implemented [eight business endpoints](docs/MODULE_2_3_3_BUSINESS_APIS.md) with customer ownership checks and staff ticket resolution.
+- [x] Added explicit Pydantic v2 OpenAPI response schemas (`backend/app/schemas/business.py`), UTC normalization in `policy.py`, and eager `business_limiter` initialization.
+- [x] Verified `30/30` strictly read-only live API checks via `backend/scripts/verify_business_apis.py` (loopback-only, redirect-disabled, ticket mutations blocked on dev DB) and all positive/negative ticket reply/resolution/concurrency tests against an isolated Uvicorn + disposable PostgreSQL DB (`70/70` `pytest` passing, consistent `ruff check` & `ruff format --check`). Documented in [docs/MODULE_2_3_3_LIVE_API_VERIFICATION.md](./docs/MODULE_2_3_3_LIVE_API_VERIFICATION.md).
+
+## Pending tasks
 - [ ] **Module 3:** LLM Gateway (Gemini Free + OpenRouter fallback + prompt versioning)
 - [ ] **Module 4:** RAG ingestion & `pgvector` retrieval
 - [ ] **Module 5:** Hybrid search (`tsvector` + `pgvector`) & CPU cross-encoder reranking
@@ -75,10 +100,10 @@
 ## Known Limitations
 - Free-tier LLM APIs cannot sustain ShopEase's fictional 10,000 daily request volume; MVP is sized for **10 simulated concurrent demo users**.
 - OpenRouter uncredited accounts are capped at **50 RPD** (`20 RPM`).
-- Auth endpoints (JWT/RBAC read authorization), AI/LLM integration, full RAG pipeline, frontend, and full-app Docker Compose remain pending for Module 2.3+. (DB constraints enforce write-time ownership integrity, not authenticated read authorization.)
+- AI integration, RAG, frontend, and full-app Docker Compose remain pending.
 - Log redaction uses pattern matching (`password`, `token`, `api_key`, `cookie`, `Bearer`, `AIza...`, `sk-...`) and omits query strings/headers, but unstructured secrets logged without key/prefix markers cannot be guaranteed 100% caught—developers must avoid logging raw payloads.
 
 ---
 
 ## Next Implementation Step
-Begin **Module 2.3: Authentication, Synthetic Seeding & Deterministic Business Core** by implementing JWT/RBAC auth endpoints, synthetic seed scripts, and deterministic order/refund/return-window APIs.
+Begin Module 3 with a Gemini gateway, OpenRouter fallback and versioned prompts. Keep order, refund and return calculations in the business APIs.

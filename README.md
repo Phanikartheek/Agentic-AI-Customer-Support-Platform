@@ -1,6 +1,6 @@
 # SupportIQ — Agentic AI Customer Support Platform
 
-> **Project Status:** **Module 2.2 Complete (PostgreSQL, pgvector, SQLAlchemy 2.x & Alembic)** — FastAPI foundation, 16 PostgreSQL + `pgvector` ORM models, Alembic migrations, database readiness endpoints (`/health/ready`, `/api/v1/health/ready`), and 30 passing automated tests. Auth routes, AI/LLM, and Frontend modules remain pending.
+> **Project Status:** **Module 2.3.3 Phase B Complete (Business APIs & Live Verification)** — FastAPI foundation, PostgreSQL 16 + `pgvector`, customer JWT auth, centralized RBAC, reproducible synthetic seeding (`standard` profile: 1,000+ customers, 5,000 orders, 12,487 order items, 750 refunds, 2,000 conversations, 500 tickets), and 8 deterministic commerce & ticket APIs verified against both isolated disposable DBs and live HTTP. AI/LLM (Module 3+) and Frontend remain pending.
 > **Fictional Business Context:** ShopEase E-Commerce (10,000 fictional daily support requests; MVP demo scoped to **10 simulated concurrent users** on free-tier infrastructure using **100% synthetic data**).
 
 ---
@@ -49,6 +49,11 @@ SupportIQ is an end-to-end AI engineering portfolio project demonstrating how to
 | [ROADMAP.md](./docs/ROADMAP.md) | 10-module self-paced implementation plan |
 | [LEARNING_GUIDE.md](./docs/LEARNING_GUIDE.md) | Beginner-friendly explanations & interview prep |
 | [MODULE_2_2_DATABASE_SETUP.md](./docs/MODULE_2_2_DATABASE_SETUP.md) | PostgreSQL, pgvector, SQLAlchemy & Alembic setup guide |
+| [MODULE_2_3_1_AUTHENTICATION.md](./docs/MODULE_2_3_1_AUTHENTICATION.md) | Authentication, JWT lifecycle, rate limiting & audit logging |
+| [MODULE_2_3_2_RBAC.md](./docs/MODULE_2_3_2_RBAC.md) | Centralized RBAC permission matrix & resource ownership authorization |
+| [MODULE_2_3_3_SYNTHETIC_DATA.md](./docs/MODULE_2_3_3_SYNTHETIC_DATA.md) | Reproducible synthetic commerce & support data seeding guide |
+| [MODULE_2_3_3_BUSINESS_APIS.md](./docs/MODULE_2_3_3_BUSINESS_APIS.md) | Deterministic commerce & ticket API overview |
+| [MODULE_2_3_3_LIVE_API_VERIFICATION.md](./docs/MODULE_2_3_3_LIVE_API_VERIFICATION.md) | Live API verification report, schemas & regression fixes |
 | [PROGRESS.md](./PROGRESS.md) | Current module status, completed/pending tasks, next step |
 
 ---
@@ -65,8 +70,9 @@ python -m venv .venv
 
 # 3. Run automated tests and Ruff checks
 .\.venv\Scripts\python.exe -m pytest -v backend\tests -c backend\pyproject.toml
-.\.venv\Scripts\ruff.exe check backend --config backend\pyproject.toml
-.\.venv\Scripts\ruff.exe format --check backend --config backend\pyproject.toml
+.\.venv\Scripts\python.exe -m ruff check backend
+.\.venv\Scripts\python.exe -m ruff check backend --config backend\pyproject.toml
+.\.venv\Scripts\python.exe -m ruff format --check backend
 
 # 4. Run the FastAPI server locally
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000

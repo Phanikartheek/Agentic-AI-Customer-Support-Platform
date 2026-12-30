@@ -32,6 +32,11 @@ class Settings(BaseSettings):
     db_pool_timeout: int = Field(default=30, ge=1, le=120)
     db_pool_recycle: int = Field(default=1800, ge=60, le=7200)
     db_echo: bool = Field(default=False)
+    jwt_secret_key: str | None = Field(default=None, repr=False)
+    jwt_algorithm: str = Field(default="HS256", pattern="^(HS256|HS384|HS512)$")
+    jwt_access_token_expire_minutes: int = Field(default=60, ge=1, le=1440)
+    auth_rate_limit_requests: int = Field(default=10, ge=1, le=1000)
+    auth_rate_limit_window_seconds: int = Field(default=60, ge=1, le=3600)
 
     @field_validator("log_level", mode="before")
     @classmethod
@@ -66,9 +71,15 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_production_safety(self) -> "Settings":
-        """Prevent startup when debug mode is enabled in production."""
+        """Prevent startup when debug mode is enabled or JWT secret is weak in production."""
         if self.app_env == "production" and self.app_debug:
             raise ValueError("APP_DEBUG must be false when APP_ENV is 'production'.")
+        if self.app_env == "production" and (
+            not self.jwt_secret_key
+            or len(self.jwt_secret_key) < 32
+            or "replace_with" in self.jwt_secret_key
+        ):
+            raise ValueError("JWT_SECRET_KEY must be a strong secret (>= 32 chars) in production.")
         return self
 
 

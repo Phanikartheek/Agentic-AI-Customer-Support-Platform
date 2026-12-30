@@ -12,6 +12,7 @@ from app.core.config import Settings, get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging
 from app.core.middleware import RequestLoggingMiddleware
+from app.core.rate_limit import SlidingWindowRateLimiter
 from app.db.session import create_db_engine, create_session_factory
 
 
@@ -61,6 +62,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
     )
     app.add_middleware(RequestLoggingMiddleware)
+    app.state.auth_rate_limiter = SlidingWindowRateLimiter(
+        max_requests=app_settings.auth_rate_limit_requests,
+        window_seconds=app_settings.auth_rate_limit_window_seconds,
+    )
+    app.state.business_limiter = SlidingWindowRateLimiter(
+        max_requests=60,
+        window_seconds=60,
+    )
 
     register_exception_handlers(app)
 

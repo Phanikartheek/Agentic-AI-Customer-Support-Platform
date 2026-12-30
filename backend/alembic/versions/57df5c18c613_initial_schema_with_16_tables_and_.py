@@ -9,8 +9,9 @@ from collections.abc import Sequence
 
 import pgvector.sqlalchemy  # noqa: F401
 import sqlalchemy as sa
-from alembic import op
 from sqlalchemy.dialects import postgresql
+
+from alembic import op
 
 revision: str = "57df5c18c613"
 down_revision: str | Sequence[str] | None = None

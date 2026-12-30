@@ -8,6 +8,7 @@ Create Date: 2026-12-29 11:50:56.279577
 from collections.abc import Sequence
 
 import pgvector.sqlalchemy  # noqa: F401
+
 from alembic import op
 
 revision: str = "d9a9976c452f"

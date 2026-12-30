@@ -1,8 +1,9 @@
 """Tests for environment-based configuration loading and validation."""
 
 import pytest
-from app.core.config import Settings
 from pydantic import ValidationError
+
+from app.core.config import Settings
 
 
 def test_default_settings_disable_debug_and_restrict_cors() -> None:
@@ -45,7 +46,12 @@ def test_production_with_debug_enabled_is_rejected() -> None:
 
 
 def test_valid_production_settings_succeed() -> None:
-    """Verify APP_ENV=production with APP_DEBUG=false is accepted."""
-    settings = Settings(_env_file=None, app_env="production", app_debug=False)
+    """Verify APP_ENV=production with APP_DEBUG=false and strong JWT secret is accepted."""
+    settings = Settings(
+        _env_file=None,
+        app_env="production",
+        app_debug=False,
+        jwt_secret_key="synthetic-prod-jwt-secret-key-at-least-32-chars",
+    )
     assert settings.app_env == "production"
     assert settings.app_debug is False
