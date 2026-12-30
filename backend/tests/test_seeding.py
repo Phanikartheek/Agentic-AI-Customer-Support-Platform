@@ -7,6 +7,9 @@ from decimal import Decimal
 
 import pytest
 import pytest_asyncio
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
 from app.core.config import Settings
 from app.core.security import hash_password
 from app.db.session import create_db_engine, create_session_factory
@@ -23,9 +26,6 @@ from app.seeding.users import (
     DEMO_CUSTOMER_B_EMAIL,
 )
 from app.services.authorization_service import ensure_reference_roles
-from fastapi.testclient import TestClient
-from sqlalchemy import select
-
 from tests.test_database import _get_admin_db_url, _run_alembic, disposable_database
 
 

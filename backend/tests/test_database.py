@@ -10,12 +10,16 @@ from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 
-import app.models  # noqa: F401
 import asyncpg
 import pytest
 import pytest_asyncio
-from alembic import command
 from alembic.config import Config
+from sqlalchemy import func, select, text
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+
+import app.models  # noqa: F401
+from alembic import command
 from app.core.config import Settings, get_settings
 from app.db.base import Base
 from app.db.session import check_db_health, create_db_engine, create_session_factory, get_db
@@ -37,9 +41,6 @@ from app.models import (
     TicketMessage,
     User,
 )
-from sqlalchemy import func, select, text
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 _DISPOSABLE_DB_PATTERN = re.compile(r"^supportiq_tmp_test_[0-9a-f]{12}$")

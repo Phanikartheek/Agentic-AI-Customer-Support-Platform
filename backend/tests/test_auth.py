@@ -9,6 +9,11 @@ import httpx
 import jwt
 import pytest
 import pytest_asyncio
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+
 from app.core.config import Settings
 from app.core.rate_limit import SlidingWindowRateLimiter
 from app.core.security import (
@@ -22,11 +27,6 @@ from app.main import create_app
 from app.models.audit import AuditLog
 from app.models.user import Role, User
 from app.services.auth_service import _is_duplicate_email_error
-from fastapi import HTTPException
-from fastapi.testclient import TestClient
-from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
-
 from tests.test_database import _get_admin_db_url, _run_alembic, disposable_database
 
 

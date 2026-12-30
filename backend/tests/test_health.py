@@ -3,10 +3,11 @@
 import uuid
 
 import pytest
-from app.core.config import Settings
-from app.main import create_app
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
+
+from app.core.config import Settings
+from app.main import create_app
 
 
 def test_root_health_endpoint(client: TestClient) -> None:

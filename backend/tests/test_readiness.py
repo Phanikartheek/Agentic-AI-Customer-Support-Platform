@@ -1,9 +1,10 @@
 """Tests for database readiness endpoints and failure handling."""
 
 import pytest
+from fastapi.testclient import TestClient
+
 from app.core.config import Settings, get_settings
 from app.main import create_app
-from fastapi.testclient import TestClient
 
 
 def test_readiness_returns_503_when_db_unconfigured() -> None:

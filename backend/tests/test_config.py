@@ -1,8 +1,9 @@
 """Tests for environment-based configuration loading and validation."""
 
 import pytest
-from app.core.config import Settings
 from pydantic import ValidationError
+
+from app.core.config import Settings
 
 
 def test_default_settings_disable_debug_and_restrict_cors() -> None:

@@ -3,8 +3,9 @@
 import json
 import logging
 
-from app.core.logging import StructuredJsonFormatter, request_id_ctx
 from fastapi.testclient import TestClient
+
+from app.core.logging import StructuredJsonFormatter, request_id_ctx
 
 
 def test_structured_logger_redacts_synthetic_secrets() -> None:

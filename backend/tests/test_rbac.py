@@ -7,6 +7,10 @@ from decimal import Decimal
 from typing import Annotated
 
 import pytest_asyncio
+from fastapi import Depends
+from fastapi.testclient import TestClient
+from sqlalchemy import func, select
+
 from app.core.config import Settings
 from app.core.permissions import Permission, RoleName, has_permission, has_role
 from app.core.security import create_access_token, hash_password
@@ -29,10 +33,6 @@ from app.models.commerce import Order, Refund
 from app.models.conversation import Conversation, Feedback, Message, Ticket, TicketMessage
 from app.models.user import Role, User
 from app.services.authorization_service import OwnedResourceType, ensure_reference_roles
-from fastapi import Depends
-from fastapi.testclient import TestClient
-from sqlalchemy import func, select
-
 from tests.test_database import _get_admin_db_url, _run_alembic, disposable_database
 
 
