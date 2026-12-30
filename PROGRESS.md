@@ -1,7 +1,7 @@
 # SupportIQ — Project Progress Tracker
 
 > **Current Module** · Module 3.2 · Gemini & OpenRouter LLM Provider Integration
-> **Implementation status** · Async Gemini (`gemini-3.8-flash`) and OpenRouter (`openrouter/free`) adapters, PII/secret sanitizer, and `AIExecutionLog` telemetry are implemented and offline-verified (`95/95` `pytest`). Live LLM API verification is `LIVE TEST BLOCKED` until API keys are configured locally.
+> **Implementation status** · Async Gemini (`gemini-3.8-flash`) and OpenRouter (`openrouter/free`) adapters, PII/secret sanitizer, and PostgreSQL `AIExecutionLog` telemetry are implemented and offline-verified (`97/97` `pytest`). Live LLM API verification is `LIVE TEST BLOCKED` until API keys are configured in `.env`.
 
 ---
 
@@ -80,7 +80,7 @@
 
 - [x] Implemented typed intent classification gateway (`backend/app/llm/gateway.py`) with 7 intents, 3 risk flags, and bounded fallback (`8/8` gateway tests).
 - [x] Implemented async `GeminiProvider` (`gemini-3.8-flash`) and `OpenRouterProvider` (`openrouter/free` / `*:free` enforced) with `SecretStr` config, `sanitize_for_llm()`, FastAPI `aclose()` cleanup, and `AIExecutionLog` telemetry (`95/95` `pytest` passing, `ruff check` & `ruff format --check` passing).
-- [x] Created `backend/scripts/verify_llm_gateway.py` and [docs/MODULE_3_2_LLM_PROVIDER_INTEGRATION.md](./docs/MODULE_3_2_LLM_PROVIDER_INTEGRATION.md) (`--live` reported `LIVE TEST BLOCKED` due to missing local API keys).
+- [x] Hardened `backend/scripts/verify_llm_gateway.py` with 15 multilingual synthetic cases, strict intent/review validation, and exit codes (`0`=pass, `1`=fail/missing, `2`=blocked), plus PostgreSQL `AIExecutionLog` + outbound sanitization regression tests (`97/97` `pytest` passing, `ruff check` & `ruff format --check` passing). Documented in [docs/MODULE_3_2_LLM_PROVIDER_INTEGRATION.md](./docs/MODULE_3_2_LLM_PROVIDER_INTEGRATION.md) and [docs/MODULE_3_2_LIVE_LLM_VERIFICATION.md](./docs/MODULE_3_2_LIVE_LLM_VERIFICATION.md).
 
 ## Pending tasks
 - [ ] **Module 3.2 Live Verification:** Configure `GEMINI_API_KEY` / `OPENROUTER_API_KEY` locally and run `backend/scripts/verify_llm_gateway.py --live`

@@ -8,8 +8,10 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
+from sqlalchemy import select
 
 from app.core.config import Settings
+from app.db.session import create_db_engine, create_session_factory
 from app.llm.gateway import Classification, ProviderFailure, classify
 from app.llm.providers.gemini import GeminiProvider
 from app.llm.providers.openrouter import OpenRouterProvider
@@ -17,6 +19,13 @@ from app.llm.sanitizer import sanitize_for_llm
 from app.llm.service import classify_customer_message
 from app.main import create_app
 from app.models.audit import AIExecutionLog
+from scripts.verify_llm_gateway import (
+    SYNTHETIC_TEST_CASES,
+    _evaluate_case,
+    summarize_live_results,
+    verify_provider_live,
+)
+from tests.test_database import _get_admin_db_url, _run_alembic, disposable_database
 
 
 def _classification_json(**overrides: object) -> str:
@@ -331,3 +340,141 @@ def test_ai_execution_log_and_client_cleanup() -> None:
         assert logged.error_message is None
 
     asyncio.run(_run_logged())
+
+
+def test_verify_llm_gateway_fails_on_bad_or_missing_cases() -> None:
+    """Failed classifications, provider errors, and missing cases cannot return exit 0."""
+    assert len(SYNTHETIC_TEST_CASES) == 15
+
+    async def _run() -> None:
+        # Provider returning wrong intent on case 01 must FAIL with exit code 1
+        gc_bad = _mock_client(
+            lambda _: httpx.Response(
+                200,
+                json={
+                    "candidates": [
+                        {"content": {"parts": [{"text": _classification_json(intent="other")}]}}
+                    ]
+                },
+            )
+        )
+        g_bad = GeminiProvider(api_key="AIzaTest", client=gc_bad)
+        res_bad = await verify_provider_live(g_bad, cases=SYNTHETIC_TEST_CASES[:1])
+        await gc_bad.aclose()
+        code_bad, summary_bad = summarize_live_results(res_bad, expected_total=1)
+        assert code_bad == 1
+        assert summary_bad["status"] == "LIVE_FAILED"
+        assert summary_bad["failed"] == 1
+
+        # Provider raising ProviderFailure must FAIL with exit code 1
+        gc_err = _mock_client(lambda _: httpx.Response(401))
+        g_err = GeminiProvider(api_key="bad", client=gc_err)
+        res_err = await verify_provider_live(g_err, cases=SYNTHETIC_TEST_CASES[:1])
+        await gc_err.aclose()
+        code_err, summary_err = summarize_live_results(res_err, expected_total=1)
+        assert code_err == 1
+        assert summary_err["failed"] == 1
+
+    asyncio.run(_run())
+
+    # Missing checks must return exit code 1
+    single_pass = _evaluate_case(
+        SYNTHETIC_TEST_CASES[0],
+        "gemini",
+        "gemini-3.8-flash",
+        _classification_json(intent="order_tracking"),
+        10,
+        5,
+        20,
+    )
+    code_missing, summary_missing = summarize_live_results([single_pass], expected_total=15)
+    assert code_missing == 1
+    assert summary_missing["missing_checks"] == 14
+
+    # Blocked checks must return exit code 2
+    code_blocked, summary_blocked = summarize_live_results(
+        [{"outcome": "BLOCKED"}], expected_total=1
+    )
+    assert code_blocked == 2
+    assert summary_blocked["status"] == "LIVE TEST BLOCKED"
+
+
+def test_outbound_sanitization_and_postgres_ai_execution_log() -> None:
+    """Verify outbound payloads are redacted and AIExecutionLog persists to PostgreSQL."""
+    outbound_texts: list[str] = []
+    raw_sensitive = (
+        "Order status for user@example.com phone +91 9876543210 "
+        "password=TopSecret99 card 4111 2222 3333 4444 "
+        "Bearer eyJhbGciOiJIUzI1NiJ9.payload123.sig12345 AIzaSySecretKey1234567890123"
+    )
+
+    async def _run() -> None:
+        async with disposable_database(_get_admin_db_url()) as (_, db_url):
+            await asyncio.to_thread(_run_alembic, db_url, "upgrade", "head")
+            cfg = Settings(
+                _env_file=None,
+                app_env="test",
+                database_url=db_url,
+                jwt_secret_key="test-secret-key-with-at-least-32-chars",
+                llm_enabled=True,
+                gemini_api_key="AIzaTestKey",
+                openrouter_api_key="sk-or-test",
+            )
+            engine = create_db_engine(cfg)
+            factory = create_session_factory(engine)
+
+            def gemini_handler(request: httpx.Request) -> httpx.Response:
+                body = json.loads(request.content.decode("utf-8"))
+                outbound_texts.append(body["contents"][0]["parts"][0]["text"])
+                return httpx.Response(
+                    200,
+                    json={
+                        "candidates": [{"content": {"parts": [{"text": _classification_json()}]}}],
+                        "usageMetadata": {"promptTokenCount": 21, "candidatesTokenCount": 7},
+                    },
+                )
+
+            gc = _mock_client(gemini_handler)
+            oc = _mock_client(lambda _: httpx.Response(503))
+            g = GeminiProvider(api_key="AIzaTestKey", client=gc)
+            o = OpenRouterProvider(api_key="sk-or-test", client=oc)
+            try:
+                async with factory.begin() as db:
+                    decision, _ = await classify_customer_message(
+                        raw_sensitive,
+                        settings=cfg,
+                        primary=g,
+                        fallback=o,
+                        db=db,
+                        request_id="req-pg-log-1",
+                    )
+                assert decision.reason == "classified"
+                assert len(outbound_texts) == 1
+                sent = outbound_texts[0]
+                for secret in (
+                    "user@example.com",
+                    "9876543210",
+                    "TopSecret99",
+                    "4111 2222 3333 4444",
+                    "eyJhbGciOiJIUzI1NiJ9",
+                    "AIzaSySecretKey",
+                ):
+                    assert secret not in sent
+
+                async with factory() as db:
+                    row = (await db.scalars(select(AIExecutionLog))).one()
+                    assert row.provider == "gemini"
+                    assert row.model_id == "gemini-3.8-flash"
+                    assert row.prompt_version == "support-intent-v1"
+                    assert row.input_tokens == 21
+                    assert row.output_tokens == 7
+                    assert row.fallback_used is False
+                    assert row.validation_passed is True
+                    assert row.escalated is False
+                    assert row.error_message is None
+            finally:
+                await gc.aclose()
+                await oc.aclose()
+                await engine.dispose()
+
+    asyncio.run(_run())
