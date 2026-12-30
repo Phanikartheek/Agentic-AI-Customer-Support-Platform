@@ -58,6 +58,7 @@ class Completion:
 
 class Provider(Protocol):
     name: str
+    model_id: str
 
     async def complete(self, *, system: str, message: str, schema: dict) -> Completion: ...
 
@@ -71,6 +72,8 @@ class Decision:
     input_tokens: int | None = None
     output_tokens: int | None = None
     prompt_version: str = PROMPT_VERSION
+    model_id: str | None = None
+    error_category: str | None = None
 
     @property
     def requires_review(self) -> bool:
@@ -78,23 +81,59 @@ class Decision:
 
 
 async def classify(
-    sanitized_message: str, primary: Provider, fallback: Provider, *, timeout: float = 2.0
+    sanitized_message: str,
+    primary: Provider,
+    fallback: Provider,
+    *,
+    timeout: float = 2.0,
+    total_timeout: float | None = None,
 ) -> Decision:
-    """Bound each attempt. Only transient failures may use the second provider."""
+    """Bound each attempt and overall budget. Only transient failures trigger fallback."""
     if not sanitized_message.strip() or not 0 < timeout < float("inf"):
         raise ValueError("Provide a nonempty sanitized message and a finite positive timeout.")
+    if total_timeout is not None and not 0 < total_timeout < float("inf"):
+        raise ValueError("Provide a finite positive total_timeout.")
+
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + total_timeout if total_timeout is not None else None
+    last_error_category: str | None = None
+
     for provider, secondary in ((primary, False), (fallback, True)):
+        model_id = getattr(provider, "model_id", None)
+        attempt_timeout = timeout
+        if deadline is not None:
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                return Decision(
+                    "unavailable",
+                    provider.name,
+                    secondary,
+                    model_id=model_id,
+                    error_category="time_budget_exceeded",
+                )
+            attempt_timeout = min(timeout, remaining)
+
         try:
-            async with asyncio.timeout(timeout):
+            async with asyncio.timeout(attempt_timeout):
                 result = await provider.complete(
                     system=SYSTEM,
                     message=sanitized_message,
                     schema=Classification.model_json_schema(),
                 )
-        except (TimeoutError, TemporaryFailure):
+        except TimeoutError:
+            last_error_category = "timeout"
+            continue
+        except TemporaryFailure:
+            last_error_category = "temporary_failure"
             continue
         except ProviderFailure:
-            return Decision("provider_error", provider.name, secondary)
+            return Decision(
+                "provider_error",
+                provider.name,
+                secondary,
+                model_id=model_id,
+                error_category="provider_failure",
+            )
         try:
             parsed = Classification.model_validate_json(result.payload)
         except ValidationError:
@@ -106,5 +145,13 @@ async def classify(
             parsed,
             result.input_tokens,
             result.output_tokens,
+            model_id=model_id,
+            error_category=None if parsed else "invalid_output",
         )
-    return Decision("unavailable", fallback.name, True)
+    return Decision(
+        "unavailable",
+        fallback.name,
+        True,
+        model_id=getattr(fallback, "model_id", None),
+        error_category=last_error_category or "unavailable",
+    )

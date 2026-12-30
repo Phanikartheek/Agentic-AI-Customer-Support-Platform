@@ -3,7 +3,7 @@
 from functools import lru_cache
 from typing import Annotated
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
@@ -37,6 +37,36 @@ class Settings(BaseSettings):
     jwt_access_token_expire_minutes: int = Field(default=60, ge=1, le=1440)
     auth_rate_limit_requests: int = Field(default=10, ge=1, le=1000)
     auth_rate_limit_window_seconds: int = Field(default=60, ge=1, le=3600)
+    llm_enabled: bool = Field(default=False)
+    llm_primary_provider: str = Field(default="gemini", pattern="^(gemini|openrouter)$")
+    llm_fallback_provider: str = Field(default="openrouter", pattern="^(gemini|openrouter)$")
+    gemini_api_key: SecretStr | None = Field(default=None)
+    gemini_model_id: str = Field(default="gemini-3.8-flash", min_length=1, max_length=128)
+    gemini_timeout_seconds: float = Field(default=8.0, gt=0.0, le=60.0)
+    openrouter_api_key: SecretStr | None = Field(default=None)
+    openrouter_model_id: str = Field(default="openrouter/free", min_length=1, max_length=128)
+    openrouter_timeout_seconds: float = Field(default=10.0, gt=0.0, le=60.0)
+
+    @field_validator("openrouter_model_id")
+    @classmethod
+    def validate_openrouter_free_model(cls, value: str) -> str:
+        cleaned = value.strip()
+        if cleaned != "openrouter/free" and not cleaned.endswith(":free"):
+            raise ValueError("OPENROUTER_MODEL_ID must be 'openrouter/free' or end with ':free'.")
+        return cleaned
+
+    @field_validator("gemini_api_key", "openrouter_api_key", mode="before")
+    @classmethod
+    def normalize_optional_secret(cls, value: str | SecretStr | None) -> str | SecretStr | None:
+        if value is None:
+            return None
+        if isinstance(value, SecretStr):
+            raw = value.get_secret_value().strip()
+            return value if raw and not raw.startswith("replace_with_") else None
+        cleaned = value.strip()
+        if not cleaned or cleaned.startswith("replace_with_"):
+            return None
+        return cleaned
 
     @field_validator("log_level", mode="before")
     @classmethod

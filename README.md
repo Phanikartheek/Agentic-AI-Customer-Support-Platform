@@ -1,6 +1,6 @@
 # SupportIQ — Agentic AI Customer Support Platform
 
-> **Project Status:** **Module 2.3.3 Phase B Complete (Business APIs & Live Verification)** — FastAPI foundation, PostgreSQL 16 + `pgvector`, customer JWT auth, centralized RBAC, reproducible synthetic seeding (`standard` profile: 1,000+ customers, 5,000 orders, 12,487 order items, 750 refunds, 2,000 conversations, 500 tickets), and 8 deterministic commerce & ticket APIs verified against both isolated disposable DBs and live HTTP. AI/LLM (Module 3+) and Frontend remain pending.
+> **Project Status:** **Module 3.2 Complete (Gemini & OpenRouter LLM Provider Integration — Offline Verified)** — FastAPI foundation, PostgreSQL 16 + `pgvector`, JWT auth, centralized RBAC, reproducible synthetic seeding, 8 deterministic business APIs, and async Gemini (`gemini-3.8-flash`) + OpenRouter (`openrouter/free`) intent classification gateway with sanitizer & `AIExecutionLog` persistence (`95/95` offline `pytest` passing; live LLM API calls blocked pending local API keys). RAG (Module 4+) and Frontend remain pending.
 > **Fictional Business Context:** ShopEase E-Commerce (10,000 fictional daily support requests; MVP demo scoped to **10 simulated concurrent users** on free-tier infrastructure using **100% synthetic data**).
 
 ---
@@ -54,6 +54,7 @@ SupportIQ is an end-to-end AI engineering portfolio project demonstrating how to
 | [MODULE_2_3_3_SYNTHETIC_DATA.md](./docs/MODULE_2_3_3_SYNTHETIC_DATA.md) | Reproducible synthetic commerce & support data seeding guide |
 | [MODULE_2_3_3_BUSINESS_APIS.md](./docs/MODULE_2_3_3_BUSINESS_APIS.md) | Deterministic commerce & ticket API overview |
 | [MODULE_2_3_3_LIVE_API_VERIFICATION.md](./docs/MODULE_2_3_3_LIVE_API_VERIFICATION.md) | Live API verification report, schemas & regression fixes |
+| [MODULE_3_2_LLM_PROVIDER_INTEGRATION.md](./docs/MODULE_3_2_LLM_PROVIDER_INTEGRATION.md) | Gemini & OpenRouter async adapters, sanitizer & telemetry |
 | [PROGRESS.md](./PROGRESS.md) | Current module status, completed/pending tasks, next step |
 
 ---

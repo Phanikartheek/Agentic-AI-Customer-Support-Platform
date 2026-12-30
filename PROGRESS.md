@@ -1,7 +1,7 @@
 # SupportIQ — Project Progress Tracker
 
-> **Current Module** · Module 2.3.3 Phase B · Business APIs implemented
-> **Implementation status** · The backend now supports authenticated order tracking, refund estimates, return checks and ticket workflows. AI integration, frontend and deployment remain pending.
+> **Current Module** · Module 3.2 · Gemini & OpenRouter LLM Provider Integration
+> **Implementation status** · Async Gemini (`gemini-3.8-flash`) and OpenRouter (`openrouter/free`) adapters, PII/secret sanitizer, and `AIExecutionLog` telemetry are implemented and offline-verified (`95/95` `pytest`). Live LLM API verification is `LIVE TEST BLOCKED` until API keys are configured locally.
 
 ---
 
@@ -76,8 +76,14 @@
 - [x] Added explicit Pydantic v2 OpenAPI response schemas (`backend/app/schemas/business.py`), UTC normalization in `policy.py`, and eager `business_limiter` initialization.
 - [x] Verified `30/30` strictly read-only live API checks via `backend/scripts/verify_business_apis.py` (loopback-only, redirect-disabled, ticket mutations blocked on dev DB) and all positive/negative ticket reply/resolution/concurrency tests against an isolated Uvicorn + disposable PostgreSQL DB (`70/70` `pytest` passing, consistent `ruff check` & `ruff format --check`). Documented in [docs/MODULE_2_3_3_LIVE_API_VERIFICATION.md](./docs/MODULE_2_3_3_LIVE_API_VERIFICATION.md).
 
+## Module 3.1 & 3.2 — LLM Gateway & Live Provider Integration
+
+- [x] Implemented typed intent classification gateway (`backend/app/llm/gateway.py`) with 7 intents, 3 risk flags, and bounded fallback (`8/8` gateway tests).
+- [x] Implemented async `GeminiProvider` (`gemini-3.8-flash`) and `OpenRouterProvider` (`openrouter/free` / `*:free` enforced) with `SecretStr` config, `sanitize_for_llm()`, FastAPI `aclose()` cleanup, and `AIExecutionLog` telemetry (`95/95` `pytest` passing, `ruff check` & `ruff format --check` passing).
+- [x] Created `backend/scripts/verify_llm_gateway.py` and [docs/MODULE_3_2_LLM_PROVIDER_INTEGRATION.md](./docs/MODULE_3_2_LLM_PROVIDER_INTEGRATION.md) (`--live` reported `LIVE TEST BLOCKED` due to missing local API keys).
+
 ## Pending tasks
-- [ ] **Module 3:** LLM Gateway (Gemini Free + OpenRouter fallback + prompt versioning)
+- [ ] **Module 3.2 Live Verification:** Configure `GEMINI_API_KEY` / `OPENROUTER_API_KEY` locally and run `backend/scripts/verify_llm_gateway.py --live`
 - [ ] **Module 4:** RAG ingestion & `pgvector` retrieval
 - [ ] **Module 5:** Hybrid search (`tsvector` + `pgvector`) & CPU cross-encoder reranking
 - [ ] **Module 6:** LangGraph controlled workflow & human escalation
@@ -106,4 +112,4 @@
 ---
 
 ## Next Implementation Step
-Begin Module 3 with a Gemini gateway, OpenRouter fallback and versioned prompts. Keep order, refund and return calculations in the business APIs.
+Begin Module 4 (RAG ingestion & `pgvector` retrieval), or run `verify_llm_gateway.py --live` once free-tier API keys are configured locally.

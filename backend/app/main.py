@@ -14,6 +14,7 @@ from app.core.logging import configure_logging
 from app.core.middleware import RequestLoggingMiddleware
 from app.core.rate_limit import SlidingWindowRateLimiter
 from app.db.session import create_db_engine, create_session_factory
+from app.llm.service import build_llm_providers
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -34,9 +35,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         else:
             fastapi_app.state.db_engine = None
             fastapi_app.state.db_session_factory = None
+        if app_settings.llm_enabled:
+            primary_llm, fallback_llm = build_llm_providers(app_settings)
+            fastapi_app.state.llm_primary = primary_llm
+            fastapi_app.state.llm_fallback = fallback_llm
+        else:
+            fastapi_app.state.llm_primary = None
+            fastapi_app.state.llm_fallback = None
         try:
             yield
         finally:
+            for attr in ("llm_primary", "llm_fallback"):
+                prov = getattr(fastapi_app.state, attr, None)
+                aclose = getattr(prov, "aclose", None) if prov is not None else None
+                if aclose is not None:
+                    await aclose()
             engine = getattr(fastapi_app.state, "db_engine", None)
             if engine is not None:
                 await engine.dispose()
