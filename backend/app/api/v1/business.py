@@ -1,11 +1,10 @@
 """Customer commerce and shared support ticket endpoints."""
 
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, ConfigDict, StrictBool, StringConstraints
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -22,11 +21,27 @@ from app.dependencies.authorization import (
     require_roles,
 )
 from app.models import Order, OrderItem, Product, Refund, Ticket, TicketMessage, User
+from app.schemas.business import (
+    OrderDetailResponse,
+    OrderItemView,
+    OrderTrackingResponse,
+    PaginatedOrdersResponse,
+    PaginatedTicketsResponse,
+    RefundStatusResponse,
+    ReturnCheckRequest,
+    ReturnCheckResponse,
+    TicketDetailResponse,
+    TicketMessageResponse,
+    TicketReplyRequest,
+    TicketResolutionRequest,
+    TicketSummaryResponse,
+)
 from app.services.authorization_service import OwnedResourceType
 from app.services.policy import add_business_days, return_check
 
 
 async def limit(request: Request, user: Annotated[User, Depends(get_current_user)]) -> None:
+    """Enforce per-user 60 req/min sliding-window rate limit across business routes."""
     if not hasattr(request.app.state, "business_limiter"):
         request.app.state.business_limiter = SlidingWindowRateLimiter(60, 60)
     request.app.state.business_limiter.check(str(user.id))
@@ -51,28 +66,11 @@ AccessibleTicket = Annotated[
 ]
 Page = Annotated[int, Query(ge=1, le=1000000)]
 Size = Annotated[int, Query(ge=1, le=100)]
-Body = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
 
 
-class Input(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-
-class Check(Input):
-    order_item_id: UUID
-    is_damaged: StrictBool
-
-
-class Reply(Input):
-    content: Body
-
-
-class Resolution(Input):
-    resolution_note: Body
-
-
-def tracking(order: Order) -> dict:
-    return dict(
+def tracking(order: Order) -> OrderTrackingResponse:
+    """Serialize Order ORM row to OrderTrackingResponse."""
+    return OrderTrackingResponse(
         order_number=order.order_number,
         status=order.status,
         carrier=order.carrier,
@@ -83,25 +81,43 @@ def tracking(order: Order) -> dict:
     )
 
 
-async def paginate(db, stmt, page, size, serialize):
+async def paginate(
+    db: AsyncSession, stmt: Any, page: int, size: int, serialize: Any
+) -> dict[str, Any]:
+    """Execute offset/limit pagination with has_more lookahead."""
     rows = (await db.scalars(stmt.offset((page - 1) * size).limit(size + 1))).all()
-    return dict(
-        page=page,
-        page_size=size,
-        has_more=len(rows) > size,
-        items=[serialize(row) for row in rows[:size]],
-    )
+    return {
+        "page": page,
+        "page_size": size,
+        "has_more": len(rows) > size,
+        "items": [serialize(row) for row in rows[:size]],
+    }
 
 
-@router.get("/orders")
-async def orders(db: DB, user: Customer, page: Page = 1, page_size: Size = 20) -> dict:
+@router.get(
+    "/orders",
+    response_model=PaginatedOrdersResponse,
+    tags=["Orders"],
+    summary="List authenticated customer's orders",
+)
+async def orders(
+    db: DB, user: Customer, page: Page = 1, page_size: Size = 20
+) -> PaginatedOrdersResponse:
+    """Return paginated orders belonging strictly to the authenticated customer."""
     stmt = select(Order).where(Order.user_id == user.id).order_by(Order.ordered_at.desc(), Order.id)
-    return await paginate(db, stmt, page, page_size, tracking)
+    data = await paginate(db, stmt, page, page_size, tracking)
+    return PaginatedOrdersResponse(**data)
 
 
-@router.get("/orders/{order_number}")
-async def track(order_number: str, order: OwnOrder, db: DB) -> dict:
-    items = await db.execute(
+@router.get(
+    "/orders/{order_number}",
+    response_model=OrderDetailResponse,
+    tags=["Orders"],
+    summary="Get order tracking details",
+)
+async def track(order_number: str, order: OwnOrder, db: DB) -> OrderDetailResponse:
+    """Return tracking metadata and line items for an owned order."""
+    items_res = await db.execute(
         select(
             OrderItem.id.label("order_item_id"),
             Product.name,
@@ -112,11 +128,20 @@ async def track(order_number: str, order: OwnOrder, db: DB) -> dict:
         .where(OrderItem.order_id == order.id)
         .order_by(OrderItem.id)
     )
-    return {**tracking(order), "items": [dict(row) for row in items.mappings()]}
+    item_views = [OrderItemView(**dict(row)) for row in items_res.mappings()]
+    return OrderDetailResponse(**tracking(order).model_dump(), items=item_views)
 
 
-@router.post("/orders/{order_number}/return-check")
-async def check_item(order_number: str, order: OwnOrder, body: Check, db: DB) -> dict:
+@router.post(
+    "/orders/{order_number}/return-check",
+    response_model=ReturnCheckResponse,
+    tags=["Orders"],
+    summary="Check deterministic return eligibility for an order item",
+)
+async def check_item(
+    order_number: str, order: OwnOrder, body: ReturnCheckRequest, db: DB
+) -> ReturnCheckResponse:
+    """Compute category-based return eligibility without creating returns or tickets."""
     row = (
         await db.execute(
             select(OrderItem.category_snapshot, Product.is_returnable)
@@ -125,17 +150,23 @@ async def check_item(order_number: str, order: OwnOrder, body: Check, db: DB) ->
         )
     ).one_or_none()
     if row is None:
-        raise HTTPException(404, "Order item not found.")
-    return {
-        "order_number": order.order_number,
-        **return_check(*row, order.status, order.delivered_at, body.is_damaged, datetime.now(UTC)),
-    }
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Order item not found.")
+    result = return_check(
+        *row, order.status, order.delivered_at, body.is_damaged, datetime.now(UTC)
+    )
+    return ReturnCheckResponse(order_number=order.order_number, **result)
 
 
-@router.get("/refunds/{refund_number}")
-async def refund_status(refund_number: str, refund: OwnRefund) -> dict:
+@router.get(
+    "/refunds/{refund_number}",
+    response_model=RefundStatusResponse,
+    tags=["Refunds"],
+    summary="Get refund status and 5-7 business day settlement ETA",
+)
+async def refund_status(refund_number: str, refund: OwnRefund) -> RefundStatusResponse:
+    """Return verified refund status and business-day settlement window when applicable."""
     start = refund.approved_at if refund.status in {"approved", "processing"} else None
-    return dict(
+    return RefundStatusResponse(
         refund_number=refund.refund_number,
         status=refund.status,
         amount=refund.amount,
@@ -146,8 +177,9 @@ async def refund_status(refund_number: str, refund: OwnRefund) -> dict:
     )
 
 
-def summary(ticket: Ticket) -> dict:
-    return dict(
+def summary(ticket: Ticket) -> TicketSummaryResponse:
+    """Serialize Ticket ORM row to TicketSummaryResponse."""
+    return TicketSummaryResponse(
         ticket_id=ticket.id,
         ticket_number=ticket.ticket_number,
         category=ticket.category,
@@ -158,37 +190,57 @@ def summary(ticket: Ticket) -> dict:
     )
 
 
-@router.get("/tickets")
-async def tickets(db: DB, user: Reader, page: Page = 1, page_size: Size = 20) -> dict:
+@router.get(
+    "/tickets",
+    response_model=PaginatedTicketsResponse,
+    tags=["Tickets"],
+    summary="List customer's own tickets or staff support queue",
+)
+async def tickets(
+    db: DB, user: Reader, page: Page = 1, page_size: Size = 20
+) -> PaginatedTicketsResponse:
+    """Return paginated tickets scoped to customer owner or full queue for staff."""
     stmt = select(Ticket).order_by(Ticket.created_at.desc(), Ticket.id)
     if user.role.name == RoleName.CUSTOMER:
         stmt = stmt.where(Ticket.user_id == user.id)
-    return await paginate(db, stmt, page, page_size, summary)
+    data = await paginate(db, stmt, page, page_size, summary)
+    return PaginatedTicketsResponse(**data)
 
 
-def message_view(msg: TicketMessage) -> dict:
-    return dict(
-        id=msg.id, content=msg.content, sender_role=msg.sender_role, created_at=msg.created_at
+def message_view(msg: TicketMessage) -> TicketMessageResponse:
+    """Serialize TicketMessage ORM row to TicketMessageResponse."""
+    return TicketMessageResponse(
+        id=msg.id,
+        content=msg.content,
+        sender_role=msg.sender_role,
+        created_at=msg.created_at,
     )
 
 
-@router.get("/tickets/{id}")
-async def thread(id: UUID, ticket: AccessibleTicket, db: DB) -> dict:
+@router.get(
+    "/tickets/{id}",
+    response_model=TicketDetailResponse,
+    tags=["Tickets"],
+    summary="Get support ticket details and chronological replies",
+)
+async def thread(id: UUID, ticket: AccessibleTicket, db: DB) -> TicketDetailResponse:
+    """Return ticket summary, AI summary, and ordered replies."""
     messages = await db.scalars(
         select(TicketMessage)
         .where(TicketMessage.ticket_id == ticket.id)
         .order_by(TicketMessage.created_at, TicketMessage.id)
     )
-    return {
-        **summary(ticket),
-        "ai_summary": ticket.ai_summary,
-        "replies": [message_view(m) for m in messages],
-    }
+    return TicketDetailResponse(
+        **summary(ticket).model_dump(),
+        ai_summary=ticket.ai_summary,
+        replies=[message_view(m) for m in messages],
+    )
 
 
 async def append_message(
-    db: DB, ticket: Ticket, user: User, content: str, *, resolve: bool = False
-) -> dict:
+    db: AsyncSession, ticket: Ticket, user: User, content: str, *, resolve: bool = False
+) -> TicketSummaryResponse | TicketMessageResponse:
+    """Append a ticket reply or resolution note under a PostgreSQL row lock."""
     # Re-read status under a row lock so concurrent replies cannot follow resolution.
     stmt = (
         select(Ticket)
@@ -200,9 +252,9 @@ async def append_message(
         stmt = stmt.where(Ticket.user_id == user.id)
     locked = await db.scalar(stmt)
     if locked is None:
-        raise HTTPException(404, "Ticket not found.")
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Ticket not found.")
     if locked.status not in {"open", "in_progress"}:
-        raise HTTPException(409, "Ticket is no longer open.")
+        raise HTTPException(status.HTTP_409_CONFLICT, "Ticket is no longer open.")
     msg = TicketMessage(
         ticket_id=locked.id, sender_id=user.id, sender_role=user.role.name, content=content
     )
@@ -214,13 +266,32 @@ async def append_message(
     return summary(locked) if resolve else message_view(msg)
 
 
-@router.post("/tickets/{id}/replies", status_code=201)
-async def reply(id: UUID, body: Reply, user: Reader, ticket: AccessibleTicket, db: DB) -> dict:
-    return await append_message(db, ticket, user, body.content)
+@router.post(
+    "/tickets/{id}/replies",
+    response_model=TicketMessageResponse,
+    status_code=status.HTTP_201_CREATED,
+    tags=["Tickets"],
+    summary="Post a reply to an open or in-progress ticket",
+)
+async def reply(
+    id: UUID, body: TicketReplyRequest, user: Reader, ticket: AccessibleTicket, db: DB
+) -> TicketMessageResponse:
+    """Append a customer or staff reply to an active ticket."""
+    result = await append_message(db, ticket, user, body.content)
+    assert isinstance(result, TicketMessageResponse)
+    return result
 
 
-@router.patch("/tickets/{id}/resolve")
+@router.patch(
+    "/tickets/{id}/resolve",
+    response_model=TicketSummaryResponse,
+    tags=["Tickets"],
+    summary="Resolve a support ticket (agent/admin only)",
+)
 async def resolve_ticket(
-    id: UUID, body: Resolution, user: Staff, ticket: AccessibleTicket, db: DB
-) -> dict:
-    return await append_message(db, ticket, user, body.resolution_note, resolve=True)
+    id: UUID, body: TicketResolutionRequest, user: Staff, ticket: AccessibleTicket, db: DB
+) -> TicketSummaryResponse:
+    """Resolve an active ticket and record a customer-visible resolution note."""
+    result = await append_message(db, ticket, user, body.resolution_note, resolve=True)
+    assert isinstance(result, TicketSummaryResponse)
+    return result

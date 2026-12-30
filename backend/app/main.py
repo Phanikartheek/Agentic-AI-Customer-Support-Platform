@@ -66,6 +66,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         max_requests=app_settings.auth_rate_limit_requests,
         window_seconds=app_settings.auth_rate_limit_window_seconds,
     )
+    app.state.business_limiter = SlidingWindowRateLimiter(
+        max_requests=60,
+        window_seconds=60,
+    )
 
     register_exception_handlers(app)
 

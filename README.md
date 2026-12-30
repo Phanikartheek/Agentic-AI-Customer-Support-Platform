@@ -52,6 +52,8 @@ SupportIQ is an end-to-end AI engineering portfolio project demonstrating how to
 | [MODULE_2_3_1_AUTHENTICATION.md](./docs/MODULE_2_3_1_AUTHENTICATION.md) | Authentication, JWT lifecycle, rate limiting & audit logging |
 | [MODULE_2_3_2_RBAC.md](./docs/MODULE_2_3_2_RBAC.md) | Centralized RBAC permission matrix & resource ownership authorization |
 | [MODULE_2_3_3_SYNTHETIC_DATA.md](./docs/MODULE_2_3_3_SYNTHETIC_DATA.md) | Reproducible synthetic commerce & support data seeding guide |
+| [MODULE_2_3_3_BUSINESS_APIS.md](./docs/MODULE_2_3_3_BUSINESS_APIS.md) | Deterministic commerce & ticket API overview |
+| [MODULE_2_3_3_LIVE_API_VERIFICATION.md](./docs/MODULE_2_3_3_LIVE_API_VERIFICATION.md) | Live API verification report, schemas & regression fixes |
 | [PROGRESS.md](./PROGRESS.md) | Current module status, completed/pending tasks, next step |
 
 ---

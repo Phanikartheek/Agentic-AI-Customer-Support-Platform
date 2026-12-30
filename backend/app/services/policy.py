@@ -29,9 +29,14 @@ def return_check(
         if category in {"electronics", "books"}
         else 14
     )
+    delivered_utc = (
+        delivered.replace(tzinfo=now.tzinfo)
+        if delivered and delivered.tzinfo is None
+        else delivered
+    )
     days = (
-        (now.date() - delivered.astimezone(now.tzinfo).date()).days
-        if delivered and delivered <= now
+        (now.date() - delivered_utc.astimezone(now.tzinfo).date()).days
+        if delivered_utc and delivered_utc <= now
         else None
     )
     eligible = False
