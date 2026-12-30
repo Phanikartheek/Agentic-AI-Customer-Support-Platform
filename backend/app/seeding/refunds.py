@@ -6,23 +6,13 @@ from decimal import Decimal
 from typing import Any
 
 from app.seeding.config import SeedConfig, deterministic_uuid
+from app.services.policy import add_business_days
 
 _REJECTION_REASONS = (
     "Return window expired for electronics (7-day category limit).",
     "Digital product is non-returnable per ShopEase policy.",
     "Item returned without original accessories after inspection.",
 )
-
-
-def add_business_days(start: datetime, business_days: int) -> datetime:
-    """Advance a timestamp by N business days (Monday-Friday)."""
-    current = start
-    added = 0
-    while added < business_days:
-        current += timedelta(days=1)
-        if current.weekday() < 5:
-            added += 1
-    return current
 
 
 def generate_refunds(

@@ -1,7 +1,7 @@
 # SupportIQ — Project Progress Tracker
 
-> **Current Module:** Module 2.3.3 Phase A — Synthetic Data Generation & DB Population *(Complete)*
-> **Application Implementation Status:** **Module 2.3.3 Phase A Complete** (FastAPI foundation, Docker PostgreSQL 16.16 + pgvector 1.0.0, 16 ORM models & Alembic migrations, customer JWT auth, centralized RBAC + `order_number`/`refund_number` ownership dependencies, and reproducible `standard` synthetic dataset populated & validated). Deterministic commerce business APIs, AI/RAG, Frontend, and full-app Docker Compose remain pending.
+> **Current Module** · Module 2.3.3 Phase B · Business APIs implemented
+> **Implementation status** · The backend now supports authenticated order tracking, refund estimates, return checks and ticket workflows. AI integration, frontend and deployment remain pending.
 
 ---
 
@@ -70,8 +70,12 @@
 - [x] Created [docs/MODULE_2_3_3_SYNTHETIC_DATA.md](./docs/MODULE_2_3_3_SYNTHETIC_DATA.md) and verified 57/57 `pytest` tests, `ruff check`, `ruff format --check`, `pip check`, and `alembic check`
 - [x] Created [docs/MODULE_2_2_DATABASE_SETUP.md](./docs/MODULE_2_2_DATABASE_SETUP.md)
 
-- **Pending Tasks (Modules 2.3.3 Phase B – 10):**
-- [ ] **Module 2.3.3 Phase B:** Deterministic order tracking, refund status, return-window eligibility, and ticket business APIs
+## Module 2.3.3 Phase B
+
+- [x] Implemented [eight business endpoints](docs/MODULE_2_3_3_BUSINESS_APIS.md) with customer ownership checks and staff ticket resolution.
+- [x] Ran 67 passing tests on isolated PostgreSQL 16 with pgvector. Ruff lint and format checks passed on the changed Python files.
+
+## Pending tasks
 - [ ] **Module 3:** LLM Gateway (Gemini Free + OpenRouter fallback + prompt versioning)
 - [ ] **Module 4:** RAG ingestion & `pgvector` retrieval
 - [ ] **Module 5:** Hybrid search (`tsvector` + `pgvector`) & CPU cross-encoder reranking
@@ -95,10 +99,10 @@
 ## Known Limitations
 - Free-tier LLM APIs cannot sustain ShopEase's fictional 10,000 daily request volume; MVP is sized for **10 simulated concurrent demo users**.
 - OpenRouter uncredited accounts are capped at **50 RPD** (`20 RPM`).
-- Deterministic commerce business APIs, synthetic bulk seeding, AI/LLM integration, full RAG pipeline, frontend, and full-app Docker Compose remain pending for Module 2.3.3+.
+- AI integration, RAG, frontend, and full-app Docker Compose remain pending.
 - Log redaction uses pattern matching (`password`, `token`, `api_key`, `cookie`, `Bearer`, `AIza...`, `sk-...`) and omits query strings/headers, but unstructured secrets logged without key/prefix markers cannot be guaranteed 100% caught—developers must avoid logging raw payloads.
 
 ---
 
 ## Next Implementation Step
-Begin **Module 2.3.3 Phase B: Deterministic Business Core APIs** by implementing order tracking, refund status, category-override return-window eligibility, and ticket endpoints protected by Module 2.3.2 RBAC dependencies.
+Begin Module 3 with a Gemini gateway, OpenRouter fallback and versioned prompts. Keep order, refund and return calculations in the business APIs.

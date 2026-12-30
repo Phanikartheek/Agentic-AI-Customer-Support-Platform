@@ -52,7 +52,7 @@ class SlidingWindowRateLimiter:
             retry_after = max(1, math.ceil(bucket[0] + self.window_seconds - now))
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Too many authentication requests. Please try again later.",
+                detail="Too many requests. Please try again later.",
                 headers={"Retry-After": str(retry_after)},
             )
 
