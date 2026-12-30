@@ -55,7 +55,12 @@ def test_config_rejects_paid_openrouter_model_and_uses_secret_str() -> None:
     )
     assert "AIzaSy" not in repr(cfg)
     assert "sk-or-v1" not in repr(cfg)
-    assert cfg.gemini_model_id == "gemini-3.8-flash"
+    assert cfg.gemini_model_id == "gemini-3.1-flash-lite"
+    assert cfg.gemini_timeout_seconds == 4.0
+    assert cfg.openrouter_timeout_seconds == 6.0
+    assert cfg.llm_total_timeout_seconds == 10.0
+    assert cfg.openrouter_max_tokens == 256
+    assert cfg.openrouter_disable_reasoning is True
 
     placeholder_cfg = Settings(_env_file=None, gemini_api_key="replace_with_gemini_free_api_key")
     assert placeholder_cfg.gemini_api_key is None
@@ -125,6 +130,8 @@ def test_openrouter_success_and_paid_model_guard() -> None:
         def handler(request: httpx.Request) -> httpx.Response:
             body = json.loads(request.content.decode("utf-8"))
             assert body["model"] == "openrouter/free"
+            assert body["max_tokens"] == 256
+            assert body["reasoning"] == {"effort": "none"}
             assert body["response_format"]["type"] == "json_schema"
             return httpx.Response(
                 200,
@@ -332,7 +339,7 @@ def test_ai_execution_log_and_client_cleanup() -> None:
         logged: AIExecutionLog = db.add.call_args.args[0]
         assert isinstance(logged, AIExecutionLog)
         assert logged.provider == "gemini"
-        assert logged.model_id == "gemini-3.8-flash"
+        assert logged.model_id == "gemini-3.1-flash-lite"
         assert logged.input_tokens == 15
         assert logged.output_tokens == 5
         assert logged.validation_passed is True
@@ -464,8 +471,8 @@ def test_outbound_sanitization_and_postgres_ai_execution_log() -> None:
                 async with factory() as db:
                     row = (await db.scalars(select(AIExecutionLog))).one()
                     assert row.provider == "gemini"
-                    assert row.model_id == "gemini-3.8-flash"
-                    assert row.prompt_version == "support-intent-v1"
+                    assert row.model_id == "gemini-3.1-flash-lite"
+                    assert row.prompt_version == "support-intent-v2"
                     assert row.input_tokens == 21
                     assert row.output_tokens == 7
                     assert row.fallback_used is False
@@ -478,3 +485,92 @@ def test_outbound_sanitization_and_postgres_ai_execution_log() -> None:
                 await engine.dispose()
 
     asyncio.run(_run())
+
+
+def test_strict_timeouts_cancellation_and_metric_denominators() -> None:
+    """Verify per-provider timeout, total budget, cancellation, and metric denominators."""
+
+    async def _run() -> None:
+        class SlowPrimary:
+            name = "gemini"
+            model_id = "gemini-3.1-flash-lite"
+
+            async def complete(self, *, system: str, message: str, schema: dict):
+                await asyncio.sleep(0.2)
+                return None
+
+        class FastFallback:
+            name = "openrouter"
+            model_id = "openrouter/free"
+
+            async def complete(self, *, system: str, message: str, schema: dict):
+                from app.llm.gateway import Completion
+
+                return Completion(_classification_json(intent="order_tracking"), 10, 5)
+
+        # Primary times out at 0.02s, fallback succeeds within 0.5s total budget
+        d1 = await classify(
+            "Na order ekkada undi?",
+            SlowPrimary(),
+            FastFallback(),
+            timeout=0.02,
+            fallback_timeout=0.2,
+            total_timeout=0.5,
+        )
+        assert d1.reason == "classified"
+        assert d1.provider == "openrouter"
+        assert d1.fallback_used is True
+
+        # Total budget exhausted after primary timeout -> time_budget_exceeded
+        d2 = await classify(
+            "Na order ekkada undi?",
+            SlowPrimary(),
+            SlowPrimary(),
+            timeout=0.05,
+            fallback_timeout=0.05,
+            total_timeout=0.03,
+        )
+        assert d2.reason == "unavailable"
+        assert d2.requires_review is True
+
+        # Cancellation must propagate cleanly
+        class CancelPrimary:
+            name = "gemini"
+            model_id = "gemini-3.1-flash-lite"
+
+            async def complete(self, *, system: str, message: str, schema: dict):
+                raise asyncio.CancelledError()
+
+        cfg = Settings(_env_file=None, app_env="test", llm_enabled=True)
+        with pytest.raises(asyncio.CancelledError):
+            await classify_customer_message(
+                "Where is my order?",
+                settings=cfg,
+                primary=CancelPrimary(),
+                fallback=FastFallback(),
+            )
+
+    asyncio.run(_run())
+
+    # Verify separated metric denominators across all 15 synthetic cases
+    sample_results = []
+    for case in SYNTHETIC_TEST_CASES:
+        payload = _classification_json(
+            intent=case.expected_intent or "other",
+            human_requested=bool(case.expected_human_requested),
+            refund_approval_requested=bool(case.expected_refund_approval_requested),
+            uncertain=(case.expected_intent == "other"),
+        )
+        sample_results.append(
+            _evaluate_case(case, "gemini", "gemini-3.1-flash-lite", payload, 80, 35, 500)
+        )
+    code, summary = summarize_live_results(sample_results, expected_total=15)
+    assert code == 0
+    m = summary["metrics"]
+    assert m["intent_total"] == 12
+    assert m["human_review_total"] == 15
+    assert m["risk_flag_total"] == 3
+    assert m["intent_accuracy"] == 1.0
+    assert m["human_review_accuracy"] == 1.0
+    assert m["risk_flag_accuracy"] == 1.0
+    assert m["timeout_rate"] == 0.0

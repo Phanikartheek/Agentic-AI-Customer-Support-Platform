@@ -41,11 +41,14 @@ class Settings(BaseSettings):
     llm_primary_provider: str = Field(default="gemini", pattern="^(gemini|openrouter)$")
     llm_fallback_provider: str = Field(default="openrouter", pattern="^(gemini|openrouter)$")
     gemini_api_key: SecretStr | None = Field(default=None)
-    gemini_model_id: str = Field(default="gemini-3.8-flash", min_length=1, max_length=128)
-    gemini_timeout_seconds: float = Field(default=8.0, gt=0.0, le=60.0)
+    gemini_model_id: str = Field(default="gemini-3.1-flash-lite", min_length=1, max_length=128)
+    gemini_timeout_seconds: float = Field(default=4.0, gt=0.0, le=60.0)
     openrouter_api_key: SecretStr | None = Field(default=None)
     openrouter_model_id: str = Field(default="openrouter/free", min_length=1, max_length=128)
-    openrouter_timeout_seconds: float = Field(default=10.0, gt=0.0, le=60.0)
+    openrouter_timeout_seconds: float = Field(default=6.0, gt=0.0, le=60.0)
+    openrouter_max_tokens: int = Field(default=256, ge=64, le=2048)
+    openrouter_disable_reasoning: bool = Field(default=True)
+    llm_total_timeout_seconds: float = Field(default=10.0, gt=0.0, le=120.0)
 
     @field_validator("openrouter_model_id")
     @classmethod

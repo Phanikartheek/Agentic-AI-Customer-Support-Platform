@@ -26,6 +26,8 @@ def build_llm_providers(settings: Settings) -> tuple[Provider, Provider]:
         ),
         model_id=settings.openrouter_model_id,
         timeout_seconds=settings.openrouter_timeout_seconds,
+        max_tokens=settings.openrouter_max_tokens,
+        disable_reasoning=settings.openrouter_disable_reasoning,
     )
     if settings.llm_primary_provider == "openrouter":
         return openrouter, gemini
@@ -82,15 +84,20 @@ async def classify_customer_message(
             if (primary is not None and fallback is not None)
             else build_llm_providers(settings)
         )
-        per_attempt = max(settings.gemini_timeout_seconds, settings.openrouter_timeout_seconds)
-        total_budget = settings.gemini_timeout_seconds + settings.openrouter_timeout_seconds
+        if settings.llm_primary_provider == "openrouter":
+            primary_timeout = settings.openrouter_timeout_seconds
+            fallback_timeout = settings.gemini_timeout_seconds
+        else:
+            primary_timeout = settings.gemini_timeout_seconds
+            fallback_timeout = settings.openrouter_timeout_seconds
         try:
             decision = await classify(
                 sanitized,
                 p1,
                 p2,
-                timeout=per_attempt,
-                total_timeout=total_budget,
+                timeout=primary_timeout,
+                fallback_timeout=fallback_timeout,
+                total_timeout=settings.llm_total_timeout_seconds,
             )
         finally:
             if owns_providers:

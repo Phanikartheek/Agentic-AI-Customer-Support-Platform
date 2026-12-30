@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import json
+import statistics
 import sys
 import time
 from dataclasses import dataclass
@@ -113,8 +114,22 @@ def _evaluate_case(
             "outcome": "FAIL",
             "actual_intent": None,
             "actual_review": None,
-            "intent_match": False,
+            "intent_expected": case.expected_intent is not None,
+            "intent_match": False if case.expected_intent is not None else None,
             "review_match": False,
+            "risk_flag_expected": (
+                case.expected_human_requested is not None
+                or case.expected_refund_approval_requested is not None
+            ),
+            "risk_flag_match": (
+                False
+                if (
+                    case.expected_human_requested is not None
+                    or case.expected_refund_approval_requested is not None
+                )
+                else None
+            ),
+            "request_succeeded": False,
             "input_tokens": input_tokens,
             "output_tokens": output_tokens,
             "latency_ms": latency_ms,
@@ -131,16 +146,35 @@ def _evaluate_case(
             "outcome": "FAIL",
             "actual_intent": None,
             "actual_review": None,
-            "intent_match": False,
+            "intent_expected": case.expected_intent is not None,
+            "intent_match": False if case.expected_intent is not None else None,
             "review_match": False,
+            "risk_flag_expected": (
+                case.expected_human_requested is not None
+                or case.expected_refund_approval_requested is not None
+            ),
+            "risk_flag_match": (
+                False
+                if (
+                    case.expected_human_requested is not None
+                    or case.expected_refund_approval_requested is not None
+                )
+                else None
+            ),
+            "request_succeeded": False,
             "input_tokens": input_tokens,
             "output_tokens": output_tokens,
             "latency_ms": latency_ms,
             "error_category": "invalid_json_schema",
         }
 
-    intent_ok = case.expected_intent is None or parsed.intent == case.expected_intent
+    intent_expected = case.expected_intent is not None
+    intent_ok = (parsed.intent == case.expected_intent) if intent_expected else None
     review_ok = parsed.requires_review == case.expected_review
+    risk_expected = (
+        case.expected_human_requested is not None
+        or case.expected_refund_approval_requested is not None
+    )
     human_ok = (
         case.expected_human_requested is None
         or parsed.human_requested == case.expected_human_requested
@@ -149,7 +183,8 @@ def _evaluate_case(
         case.expected_refund_approval_requested is None
         or parsed.refund_approval_requested == case.expected_refund_approval_requested
     )
-    all_ok = intent_ok and review_ok and human_ok and refund_ok
+    risk_ok = (human_ok and refund_ok) if risk_expected else None
+    all_ok = (intent_ok is not False) and review_ok and (risk_ok is not False)
 
     return {
         "case_id": case.case_id,
@@ -158,8 +193,12 @@ def _evaluate_case(
         "outcome": "PASS" if all_ok else "FAIL",
         "actual_intent": parsed.intent,
         "actual_review": parsed.requires_review,
+        "intent_expected": intent_expected,
         "intent_match": intent_ok,
         "review_match": review_ok,
+        "risk_flag_expected": risk_expected,
+        "risk_flag_match": risk_ok,
+        "request_succeeded": True,
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,
         "latency_ms": latency_ms,
@@ -170,8 +209,10 @@ def _evaluate_case(
 async def verify_provider_live(
     provider: Provider,
     cases: tuple[LiveTestCase, ...] = SYNTHETIC_TEST_CASES,
+    *,
+    timeout_seconds: float | None = None,
 ) -> list[dict]:
-    """Run all synthetic cases against a single provider independently."""
+    """Run all synthetic cases against a single provider with strict per-call timeout."""
     from app.llm.gateway import SYSTEM
 
     results: list[dict] = []
@@ -180,11 +221,15 @@ async def verify_provider_live(
         sanitized = sanitize_for_llm(case.message)
         t0 = time.perf_counter()
         try:
-            completion = await provider.complete(
-                system=SYSTEM,
-                message=sanitized,
-                schema=schema,
-            )
+            if timeout_seconds is not None:
+                async with asyncio.timeout(timeout_seconds):
+                    completion = await provider.complete(
+                        system=SYSTEM, message=sanitized, schema=schema
+                    )
+            else:
+                completion = await provider.complete(
+                    system=SYSTEM, message=sanitized, schema=schema
+                )
             latency_ms = max(0, int((time.perf_counter() - t0) * 1000))
             results.append(
                 _evaluate_case(
@@ -195,6 +240,20 @@ async def verify_provider_live(
                     completion.input_tokens,
                     completion.output_tokens,
                     latency_ms,
+                )
+            )
+        except TimeoutError:
+            latency_ms = max(0, int((time.perf_counter() - t0) * 1000))
+            results.append(
+                _evaluate_case(
+                    case,
+                    provider.name,
+                    provider.model_id,
+                    None,
+                    None,
+                    None,
+                    latency_ms,
+                    error_category="timeout",
                 )
             )
         except TemporaryFailure:
@@ -228,13 +287,42 @@ async def verify_provider_live(
     return results
 
 
+def _safe_rate(num: int, den: int) -> float | None:
+    return round(num / den, 4) if den > 0 else None
+
+
 def summarize_live_results(results: list[dict], *, expected_total: int) -> tuple[int, dict]:
-    """Compute counts and enforce strict exit codes (0=pass, 1=fail/missing, 2=blocked)."""
+    """Compute counts, separated metric denominators, latency percentiles, and exit codes."""
+    total = len(results)
     passed = sum(1 for r in results if r["outcome"] == "PASS")
     failed = sum(1 for r in results if r["outcome"] == "FAIL")
     blocked = sum(1 for r in results if r["outcome"] == "BLOCKED")
     skipped = sum(1 for r in results if r["outcome"] == "SKIPPED")
-    missing_checks = max(0, expected_total - len(results))
+    missing_checks = max(0, expected_total - total)
+
+    intent_cases = [r for r in results if r.get("intent_expected")]
+    intent_hits = sum(1 for r in intent_cases if r.get("intent_match") is True)
+    review_cases = [r for r in results if r.get("review_match") is not None]
+    review_hits = sum(1 for r in review_cases if r.get("review_match") is True)
+    risk_cases = [r for r in results if r.get("risk_flag_expected")]
+    risk_hits = sum(1 for r in risk_cases if r.get("risk_flag_match") is True)
+    req_ok = sum(1 for r in results if r.get("request_succeeded") is True)
+    timeouts = sum(1 for r in results if r.get("error_category") == "timeout")
+
+    latencies = sorted(
+        r["latency_ms"] for r in results if isinstance(r.get("latency_ms"), int | float)
+    )
+    if latencies:
+        avg_lat = round(sum(latencies) / len(latencies), 2)
+        med_lat = round(float(statistics.median(latencies)), 2)
+        p95_idx = min(len(latencies) - 1, max(0, int(0.95 * (len(latencies) - 1) + 0.5)))
+        p95_lat = latencies[p95_idx]
+        max_lat = latencies[-1]
+    else:
+        avg_lat = med_lat = p95_lat = max_lat = None
+
+    in_tok = sum(r["input_tokens"] for r in results if isinstance(r.get("input_tokens"), int))
+    out_tok = sum(r["output_tokens"] for r in results if isinstance(r.get("output_tokens"), int))
 
     if failed > 0 or missing_checks > 0:
         exit_code = 1
@@ -248,13 +336,34 @@ def summarize_live_results(results: list[dict], *, expected_total: int) -> tuple
 
     return exit_code, {
         "status": status,
-        "total": len(results),
+        "total": total,
         "expected_total": expected_total,
         "passed": passed,
         "failed": failed,
         "blocked": blocked,
         "skipped": skipped,
         "missing_checks": missing_checks,
+        "metrics": {
+            "intent_accuracy": _safe_rate(intent_hits, len(intent_cases)),
+            "intent_correct": intent_hits,
+            "intent_total": len(intent_cases),
+            "human_review_accuracy": _safe_rate(review_hits, len(review_cases)),
+            "human_review_correct": review_hits,
+            "human_review_total": len(review_cases),
+            "risk_flag_accuracy": _safe_rate(risk_hits, len(risk_cases)),
+            "risk_flag_correct": risk_hits,
+            "risk_flag_total": len(risk_cases),
+            "overall_pass_rate": _safe_rate(passed, total),
+            "successful_request_rate": _safe_rate(req_ok, total),
+            "timeout_rate": _safe_rate(timeouts, total),
+            "avg_latency_ms": avg_lat,
+            "median_latency_ms": med_lat,
+            "p95_latency_ms": p95_lat,
+            "max_latency_ms": max_lat,
+            "total_input_tokens": in_tok,
+            "total_output_tokens": out_tok,
+            "total_tokens": in_tok + out_tok,
+        },
         "results": results,
     }
 
@@ -299,6 +408,7 @@ async def _run_live(target: str, settings: Settings) -> tuple[int, dict]:
                 model_id=settings.gemini_model_id,
                 timeout_seconds=settings.gemini_timeout_seconds,
             )
+            call_timeout = settings.gemini_timeout_seconds
         else:
             if settings.openrouter_api_key is None:
                 all_results.extend(
@@ -316,9 +426,12 @@ async def _run_live(target: str, settings: Settings) -> tuple[int, dict]:
                 api_key=settings.openrouter_api_key.get_secret_value(),
                 model_id=settings.openrouter_model_id,
                 timeout_seconds=settings.openrouter_timeout_seconds,
+                max_tokens=settings.openrouter_max_tokens,
+                disable_reasoning=settings.openrouter_disable_reasoning,
             )
+            call_timeout = settings.openrouter_timeout_seconds
         try:
-            all_results.extend(await verify_provider_live(prov))
+            all_results.extend(await verify_provider_live(prov, timeout_seconds=call_timeout))
         finally:
             await prov.aclose()
 

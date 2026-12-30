@@ -1,7 +1,7 @@
 # SupportIQ — Project Progress Tracker
 
-> **Current Module** · Module 3.2 · Gemini & OpenRouter LLM Provider Integration
-> **Implementation status** · Async Gemini (`gemini-3.1-flash-lite`) and OpenRouter (`openrouter/free`) adapters, PII/secret sanitizer, and PostgreSQL `AIExecutionLog` telemetry are implemented and verified (`97/97` `pytest`; live Gemini `15/15` PASS; live OpenRouter `11/15` PASS).
+> **Current Module** · Module 3.3 Complete · LLM Gateway Reliability & Optimization
+> **Implementation status** · Async Gemini (`gemini-3.1-flash-lite`, `4s`) and OpenRouter (`openrouter/free`, `6s`, `max_tokens=256`, `reasoning=none`) adapters, `support-intent-v2` prompt, `10s` total timeout budget, PII/secret sanitizer, and PostgreSQL `AIExecutionLog` telemetry are implemented and verified.
 
 ---
 
@@ -82,8 +82,12 @@
 - [x] Implemented async `GeminiProvider` (`gemini-3.8-flash`) and `OpenRouterProvider` (`openrouter/free` / `*:free` enforced) with `SecretStr` config, `sanitize_for_llm()`, FastAPI `aclose()` cleanup, and `AIExecutionLog` telemetry (`95/95` `pytest` passing, `ruff check` & `ruff format --check` passing).
 - [x] Verified live Gemini (`gemini-3.1-flash-lite`: `15/15` PASS, `0` failed, exit `0`) and live OpenRouter (`openrouter/free`: `11/15` PASS, `4` failed, exit `1`) across all 15 English, Telugu, and Romanized Telugu cases, plus `97/97` `pytest` passing. Documented in [docs/MODULE_3_2_LLM_PROVIDER_INTEGRATION.md](./docs/MODULE_3_2_LLM_PROVIDER_INTEGRATION.md) and [docs/MODULE_3_2_LIVE_LLM_VERIFICATION.md](./docs/MODULE_3_2_LIVE_LLM_VERIFICATION.md).
 
+## Module 3.3 — Reliability, Timeouts & OpenRouter Optimization
+
+- [x] Aligned default `GEMINI_MODEL_ID=gemini-3.1-flash-lite`, enforced `4s` / `6s` / `10s` wall-clock timeouts, bumped prompt to `support-intent-v2`, and added `OPENROUTER_MAX_TOKENS=256` + `OPENROUTER_DISABLE_REASONING=true` (OpenRouter max latency reduced from `146,428 ms` to `2,587 ms`, pass rate improved `11/15` -> `14/15`).
+- [x] Added separated metric denominators (`intent_total=12`, `human_review_total=15`, `risk_flag_total=3`, latency percentiles, `timeout_rate`) and documented before-and-after results in [docs/MODULE_3_3_LLM_RELIABILITY.md](./docs/MODULE_3_3_LLM_RELIABILITY.md).
+
 ## Pending tasks
-- [ ] **Module 3.2 Live Verification:** Configure `GEMINI_API_KEY` / `OPENROUTER_API_KEY` locally and run `backend/scripts/verify_llm_gateway.py --live`
 - [ ] **Module 4:** RAG ingestion & `pgvector` retrieval
 - [ ] **Module 5:** Hybrid search (`tsvector` + `pgvector`) & CPU cross-encoder reranking
 - [ ] **Module 6:** LangGraph controlled workflow & human escalation

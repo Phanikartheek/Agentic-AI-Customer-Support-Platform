@@ -34,7 +34,7 @@ class GatewayTests(IsolatedAsyncioTestCase):
         result = await self.route()
         self.assertFalse(result.requires_review)
         self.assertEqual((result.input_tokens, result.output_tokens), (10, 4))
-        self.assertEqual(result.prompt_version, "support-intent-v1")
+        self.assertEqual(result.prompt_version, "support-intent-v2")
         request = self.primary.complete.call_args.kwargs
         self.assertNotIn(request["message"], request["system"])
         self.fallback.complete.assert_not_called()

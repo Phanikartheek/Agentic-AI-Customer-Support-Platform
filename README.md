@@ -1,6 +1,6 @@
 # SupportIQ — Agentic AI Customer Support Platform
 
-> **Project Status:** **Module 3.2 Complete (Live Gemini Verified `15/15`; OpenRouter Fallback Verified `11/15`)** — FastAPI foundation, PostgreSQL 16 + `pgvector`, JWT auth, centralized RBAC, reproducible synthetic seeding, 8 deterministic business APIs, and async Gemini (`gemini-3.1-flash-lite`) + OpenRouter (`openrouter/free`) intent classification gateway with sanitizer & PostgreSQL `AIExecutionLog` persistence (`97/97` offline `pytest` passing; live Gemini `15/15` passing; live OpenRouter `11/15` passing). RAG (Module 4+) and Frontend remain pending.
+> **Project Status:** **Module 3 Complete (Gateway, Free Providers, Reliability & Optimization Verified)** — FastAPI foundation, PostgreSQL 16 + `pgvector`, JWT auth, centralized RBAC, reproducible synthetic seeding, 8 deterministic business APIs, and async Gemini (`gemini-3.1-flash-lite`, `4s` timeout) + OpenRouter (`openrouter/free`, `6s` timeout, `max_tokens=256`, `reasoning=none`) intent classification gateway (`support-intent-v2`) with sanitizer & PostgreSQL `AIExecutionLog` persistence. RAG (Module 4+) and Frontend remain pending.
 > **Fictional Business Context:** ShopEase E-Commerce (10,000 fictional daily support requests; MVP demo scoped to **10 simulated concurrent users** on free-tier infrastructure using **100% synthetic data**).
 
 ---
@@ -56,6 +56,7 @@ SupportIQ is an end-to-end AI engineering portfolio project demonstrating how to
 | [MODULE_2_3_3_LIVE_API_VERIFICATION.md](./docs/MODULE_2_3_3_LIVE_API_VERIFICATION.md) | Live API verification report, schemas & regression fixes |
 | [MODULE_3_2_LLM_PROVIDER_INTEGRATION.md](./docs/MODULE_3_2_LLM_PROVIDER_INTEGRATION.md) | Gemini & OpenRouter async adapters, sanitizer & telemetry |
 | [MODULE_3_2_LIVE_LLM_VERIFICATION.md](./docs/MODULE_3_2_LIVE_LLM_VERIFICATION.md) | Live LLM verification script, 15-case benchmark & status |
+| [MODULE_3_3_LLM_RELIABILITY.md](./docs/MODULE_3_3_LLM_RELIABILITY.md) | Strict timeouts, prompt v2, OpenRouter optimization & metrics |
 | [PROGRESS.md](./PROGRESS.md) | Current module status, completed/pending tasks, next step |
 
 ---

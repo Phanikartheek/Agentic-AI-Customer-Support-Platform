@@ -18,8 +18,8 @@ class GeminiProvider:
         self,
         *,
         api_key: str | None,
-        model_id: str = "gemini-3.8-flash",
-        timeout_seconds: float = 8.0,
+        model_id: str = "gemini-3.1-flash-lite",
+        timeout_seconds: float = 4.0,
         client: httpx.AsyncClient | None = None,
     ) -> None:
         self._api_key = api_key.strip() if api_key else ""

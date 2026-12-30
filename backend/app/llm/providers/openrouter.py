@@ -25,12 +25,16 @@ class OpenRouterProvider:
         *,
         api_key: str | None,
         model_id: str = "openrouter/free",
-        timeout_seconds: float = 10.0,
+        timeout_seconds: float = 6.0,
+        max_tokens: int = 256,
+        disable_reasoning: bool = True,
         client: httpx.AsyncClient | None = None,
     ) -> None:
         self._api_key = api_key.strip() if api_key else ""
         self.model_id = model_id.strip()
         self._timeout = timeout_seconds
+        self._max_tokens = max_tokens
+        self._disable_reasoning = disable_reasoning
         self._owns_client = client is None
         self._client = client or httpx.AsyncClient(
             timeout=httpx.Timeout(timeout_seconds),
@@ -49,9 +53,10 @@ class OpenRouterProvider:
         if not self._api_key or self._api_key.startswith("replace_with_"):
             raise ProviderFailure("OpenRouter API key is not configured.")
 
-        payload = {
+        payload: dict[str, Any] = {
             "model": self.model_id,
             "temperature": 0.0,
+            "max_tokens": self._max_tokens,
             "messages": [
                 {"role": "system", "content": system},
                 {"role": "user", "content": message},
@@ -65,6 +70,8 @@ class OpenRouterProvider:
                 },
             },
         }
+        if self._disable_reasoning:
+            payload["reasoning"] = {"effort": "none"}
         headers = {
             "Content-Type": "application/json",
             "Authorization": f"Bearer {self._api_key}",
