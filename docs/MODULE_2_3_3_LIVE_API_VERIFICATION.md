@@ -23,8 +23,8 @@ Verify end-to-end that SupportIQ's 8 deterministic commerce and ticket endpoints
 | 4 | `/api/v1/refunds/{refund_number}` | `GET` | `customer` (owner) | **Live API & Automated Verified** |
 | 5 | `/api/v1/tickets` | `GET` | `customer` (own), `agent`/`admin` (queue) | **Live API & Automated Verified** |
 | 6 | `/api/v1/tickets/{id}` | `GET` | `customer` (owner), `agent`/`admin` | **Live API & Automated Verified** |
-| 7 | `/api/v1/tickets/{id}/replies` | `POST` | `customer` (owner), `agent`/`admin` | **Automated Verified (Disposable DB) + Live Negative (`409`/`404`)** |
-| 8 | `/api/v1/tickets/{id}/resolve` | `PATCH` | `agent`/`admin` | **Automated Verified (Disposable DB) + Live Negative (`403`/`409`)** |
+| 7 | `/api/v1/tickets/{id}/replies` | `POST` | `customer` (owner), `agent`/`admin` | **Live Uvicorn + Disposable DB Verified (`201`, `409`)** |
+| 8 | `/api/v1/tickets/{id}/resolve` | `PATCH` | `agent`/`admin` | **Live Uvicorn + Disposable DB Verified (`200`, `403`, `409`)** |
 
 ---
 
@@ -64,13 +64,13 @@ Verify end-to-end that SupportIQ's 8 deterministic commerce and ticket endpoints
 3. **Lazy Business Rate Limiter Initialization:** Initialized `app.state.business_limiter` eagerly in `create_app()`.
 4. **Local `.env` Formatting Corruption:** Removed an accidental prompt paste appended to `DEMO_CUSTOMER_PASSWORD` in local `.env` (gitignored) so `docker compose` and `python-dotenv` parse cleanly.
 5. **Ruff Configuration Consistency (`backend/pyproject.toml`):** Set `src = ["backend", "."]` and `[tool.ruff.lint.isort] known-first-party = ["app", "tests"]` so `ruff check backend` and `ruff check backend --config backend/pyproject.toml` behave identically from any working directory without disabling `I001`.
-6. **Live Verification Script Safety & Positive Ticket Mutation Coverage:** Hardened `verify_business_apis.py` to reject non-loopback or credential-bearing URLs before loading `.env`, disable HTTP redirects (`follow_redirects=False`), validate local DB host + `APP_ENV`, and fail if any expected check is missing or skipped. Added `test_live_server_positive_ticket_mutations_on_disposable_db` to verify customer/agent/admin replies, agent/admin resolutions, `resolution_note` persistence, `409` duplicate/post-close rejections, and concurrent reply+resolve against an isolated Uvicorn server and disposable PostgreSQL DB.
+6. **Live Verification Script Safety & Positive Ticket Mutation Coverage:** Hardened `verify_business_apis.py` to reject non-loopback or credential-bearing URLs before loading `.env`, disable HTTP redirects (`follow_redirects=False`), validate local DB host + `APP_ENV`, block any ticket `/replies` or `/resolve` requests in read-only mode (`_assert_read_only_request`), and fail if any expected check (`30`) is missing or skipped. Added `test_live_server_positive_ticket_mutations_on_disposable_db` to verify customer/agent/admin replies, agent/admin resolutions, `resolution_note` persistence, `403` customer-resolve denial, `409` duplicate/post-close rejections, and concurrent reply+resolve against an isolated Uvicorn server and disposable PostgreSQL DB.
 
 ---
 
 ## 7. Verification Summary & How to Rerun
 
-- **Live API Script:** `33 / 33` read-only checks passed against `http://127.0.0.1:8000` (`failed: 0`, `missing_checks: 0`, exit code `0`).
+- **Live API Script:** `30 / 30` strictly read-only checks passed against `http://127.0.0.1:8000` (`failed: 0`, `missing_checks: 0`, exit code `0`).
 - **Automated Suite:** `70 / 70` `pytest` tests passed (including isolated live Uvicorn ticket mutations), `ruff check backend`, `ruff check backend --config backend/pyproject.toml`, `ruff format --check backend`, `pip check`, and `alembic check` all exited `0`.
 - **Rerun Commands (Windows PowerShell):**
 ```powershell

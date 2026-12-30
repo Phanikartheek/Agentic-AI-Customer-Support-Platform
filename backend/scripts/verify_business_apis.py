@@ -22,7 +22,18 @@ from app.core.config import get_settings  # noqa: E402
 from app.db.session import create_db_engine, create_session_factory  # noqa: E402
 
 APPROVED_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
-EXPECTED_READ_ONLY_CHECKS = 33
+EXPECTED_READ_ONLY_CHECKS = 30
+
+
+def _assert_read_only_request(method: str, path: str) -> None:
+    """Block ticket reply or resolution mutations during read-only dev verification."""
+    normalized = path.split("?", 1)[0].rstrip("/").lower()
+    if "/tickets/" in normalized and (
+        normalized.endswith("/replies") or normalized.endswith("/resolve")
+    ):
+        raise RuntimeError(
+            f"Refusing ticket mutation '{method} {path}' in read-only dev verification."
+        )
 
 
 def _validate_loopback_url(url: str) -> str:
@@ -85,7 +96,10 @@ def _timed_request(
     *,
     headers: dict[str, str] | None = None,
     json_body: dict[str, Any] | None = None,
+    read_only: bool = True,
 ) -> tuple[httpx2.Response, float]:
+    if read_only:
+        _assert_read_only_request(method, path)
     t0 = time.perf_counter()
     resp = client.request(method, path, headers=headers, json=json_body, timeout=10.0)
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
@@ -173,18 +187,6 @@ async def _fetch_db_ground_truth(settings: Any) -> dict[str, Any]:
                 .mappings()
                 .first()
             )
-            tkt_res = (
-                (
-                    await db.execute(
-                        text(
-                            "SELECT id, ticket_number, status FROM tickets "
-                            "WHERE ticket_number = 'TKT-DEMO-002'"
-                        )
-                    )
-                )
-                .mappings()
-                .first()
-            )
             return {
                 "ord1": dict(ord1) if ord1 else None,
                 "ord2": dict(ord2) if ord2 else None,
@@ -192,7 +194,6 @@ async def _fetch_db_ground_truth(settings: Any) -> dict[str, Any]:
                 "ref1": dict(ref1) if ref1 else None,
                 "ref3": dict(ref3) if ref3 else None,
                 "tkt_open": dict(tkt_open) if tkt_open else None,
-                "tkt_res": dict(tkt_res) if tkt_res else None,
             }
     finally:
         await engine.dispose()
@@ -473,7 +474,7 @@ def run_verification(base_url: str) -> list[CheckResult]:
             ms,
         )
 
-        # 6. Tickets (read-only on dev DB; mutation safety checked on resolved ticket)
+        # 6. Tickets (strictly read-only on dev DB; mutations run on disposable DB)
         r_tkt_list, ms = _timed_request(client, "GET", "/api/v1/tickets", headers=agent_hdr)
         _record("/api/v1/tickets", "GET", "agent", "Agent queue list", 200, r_tkt_list, ms)
 
@@ -508,59 +509,6 @@ def run_verification(base_url: str) -> list[CheckResult]:
             "Admin views escalated ticket",
             200,
             r_tkt_adm,
-            ms,
-        )
-
-        # Safe negative mutation checks (no DB modification occurs!)
-        r_res_cust, ms = _timed_request(
-            client,
-            "PATCH",
-            f"/api/v1/tickets/{tkt_open['id']}/resolve",
-            headers=maya_hdr,
-            json_body={"resolution_note": "Customer cannot resolve"},
-        )
-        _record(
-            "/api/v1/tickets/{id}/resolve",
-            "PATCH",
-            "customer",
-            "Customer denied resolve",
-            403,
-            r_res_cust,
-            ms,
-        )
-
-        tkt_res = truth["tkt_res"]
-        r_rep_res, ms = _timed_request(
-            client,
-            "POST",
-            f"/api/v1/tickets/{tkt_res['id']}/replies",
-            headers=maya_hdr,
-            json_body={"content": "Reply to already resolved ticket"},
-        )
-        _record(
-            "/api/v1/tickets/{id}/replies",
-            "POST",
-            "customer",
-            "Resolved ticket rejects reply",
-            409,
-            r_rep_res,
-            ms,
-        )
-
-        r_res_dup, ms = _timed_request(
-            client,
-            "PATCH",
-            f"/api/v1/tickets/{tkt_res['id']}/resolve",
-            headers=agent_hdr,
-            json_body={"resolution_note": "Duplicate resolve"},
-        )
-        _record(
-            "/api/v1/tickets/{id}/resolve",
-            "PATCH",
-            "agent",
-            "Resolved ticket rejects re-resolve",
-            409,
-            r_res_dup,
             ms,
         )
     finally:

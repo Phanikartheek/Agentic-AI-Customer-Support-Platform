@@ -20,7 +20,11 @@ from app.db.session import create_db_engine, create_session_factory
 from app.main import create_app
 from app.models import Conversation, Order, OrderItem, Product, Refund, Ticket, TicketMessage
 from app.services.policy import add_business_days, return_check
-from scripts.verify_business_apis import _validate_loopback_url
+from scripts.verify_business_apis import (
+    EXPECTED_READ_ONLY_CHECKS,
+    _assert_read_only_request,
+    _validate_loopback_url,
+)
 from tests.test_rbac import rbac_fixture as rbac_fixture
 
 
@@ -271,7 +275,8 @@ def test_openapi_schemas_and_ticket_validation_edges(api, rbac_fixture) -> None:
 
 
 def test_verify_business_apis_safety_guards() -> None:
-    """Verification script rejects external, credentialed, and non-HTTP URLs."""
+    """Verification script rejects external URLs and blocks ticket mutations."""
+    assert EXPECTED_READ_ONLY_CHECKS == 30
     assert _validate_loopback_url("http://127.0.0.1:8000/") == "http://127.0.0.1:8000"
     assert _validate_loopback_url("http://localhost:8000") == "http://localhost:8000"
     for bad_url in (
@@ -282,6 +287,21 @@ def test_verify_business_apis_safety_guards() -> None:
     ):
         with pytest.raises(ValueError):
             _validate_loopback_url(bad_url)
+
+    for method, path in (
+        ("POST", "/api/v1/tickets/123/replies"),
+        ("PATCH", "/api/v1/tickets/123/resolve"),
+    ):
+        with pytest.raises(RuntimeError):
+            _assert_read_only_request(method, path)
+    _assert_read_only_request("GET", "/api/v1/tickets/123")
+
+    script_src = (
+        Path(__file__).resolve().parent.parent / "scripts" / "verify_business_apis.py"
+    ).read_text(encoding="utf-8")
+    run_section = script_src.split("def run_verification", 1)[1]
+    assert "/replies" not in run_section
+    assert "/resolve" not in run_section
 
 
 def test_live_server_positive_ticket_mutations_on_disposable_db(rbac_fixture) -> None:
@@ -418,6 +438,17 @@ def test_live_server_positive_ticket_mutations_on_disposable_db(rbac_fixture) ->
                             .where(TicketMessage.ticket_id == UUID(t1_id))
                         )
                         assert cnt == 3
+
+                    # 3b. Customer cannot resolve ticket (403) and ticket stays open
+                    r3b = await client.patch(
+                        f"/api/v1/tickets/{t1_id}/resolve",
+                        json={"resolution_note": "Customer cannot resolve"},
+                        headers=cust_hdr,
+                    )
+                    assert r3b.status_code == 403
+                    async with factory() as db:
+                        t1_open = await db.get(Ticket, UUID(t1_id))
+                        assert t1_open is not None and t1_open.status == "open"
 
                     # 4. Agent resolution + resolution_note persistence
                     r4 = await client.patch(
