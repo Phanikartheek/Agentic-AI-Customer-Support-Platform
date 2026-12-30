@@ -63,18 +63,22 @@ Verify end-to-end that SupportIQ's 8 deterministic commerce and ticket endpoints
 2. **Naive Datetime Timezone Assumption in `policy.py`:** Normalized naive `delivered` timestamps to `now.tzinfo` (UTC) instead of host local timezone.
 3. **Lazy Business Rate Limiter Initialization:** Initialized `app.state.business_limiter` eagerly in `create_app()`.
 4. **Local `.env` Formatting Corruption:** Removed an accidental prompt paste appended to `DEMO_CUSTOMER_PASSWORD` in local `.env` (gitignored) so `docker compose` and `python-dotenv` parse cleanly.
+5. **Ruff Configuration Consistency (`backend/pyproject.toml`):** Set `src = ["backend", "."]` and `[tool.ruff.lint.isort] known-first-party = ["app", "tests"]` so `ruff check backend` and `ruff check backend --config backend/pyproject.toml` behave identically from any working directory without disabling `I001`.
+6. **Live Verification Script Safety & Positive Ticket Mutation Coverage:** Hardened `verify_business_apis.py` to reject non-loopback or credential-bearing URLs before loading `.env`, disable HTTP redirects (`follow_redirects=False`), validate local DB host + `APP_ENV`, and fail if any expected check is missing or skipped. Added `test_live_server_positive_ticket_mutations_on_disposable_db` to verify customer/agent/admin replies, agent/admin resolutions, `resolution_note` persistence, `409` duplicate/post-close rejections, and concurrent reply+resolve against an isolated Uvicorn server and disposable PostgreSQL DB.
 
 ---
 
 ## 7. Verification Summary & How to Rerun
 
-- **Live API Script:** `33 / 33` checks passed against `http://127.0.0.1:8000` (`failed: 0`).
+- **Live API Script:** `33 / 33` read-only checks passed against `http://127.0.0.1:8000` (`failed: 0`, `missing_checks: 0`, exit code `0`).
+- **Automated Suite:** `70 / 70` `pytest` tests passed (including isolated live Uvicorn ticket mutations), `ruff check backend`, `ruff check backend --config backend/pyproject.toml`, `ruff format --check backend`, `pip check`, and `alembic check` all exited `0`.
 - **Rerun Commands (Windows PowerShell):**
 ```powershell
 # 1. Run full automated pytest suite + Ruff + pip + Alembic
 .\.venv\Scripts\python.exe -m pytest backend\tests -v -c backend\pyproject.toml
+.\.venv\Scripts\python.exe -m ruff check backend
 .\.venv\Scripts\python.exe -m ruff check backend --config backend\pyproject.toml
-.\.venv\Scripts\python.exe -m ruff format --check backend --config backend\pyproject.toml
+.\.venv\Scripts\python.exe -m ruff format --check backend
 .\.venv\Scripts\python.exe -m pip check
 Push-Location backend; ..\.venv\Scripts\python.exe -m alembic check; Pop-Location
 

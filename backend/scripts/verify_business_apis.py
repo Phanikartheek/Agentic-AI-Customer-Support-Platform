@@ -9,20 +9,51 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx2
-from dotenv import load_dotenv
 from sqlalchemy import text
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-load_dotenv(BACKEND_DIR.parent / ".env")
-load_dotenv(BACKEND_DIR / ".env")
-
 from app.core.config import get_settings  # noqa: E402
 from app.db.session import create_db_engine, create_session_factory  # noqa: E402
+
+APPROVED_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+EXPECTED_READ_ONLY_CHECKS = 33
+
+
+def _validate_loopback_url(url: str) -> str:
+    """Reject non-loopback or credential-bearing URLs before loading secrets."""
+    parsed = urlparse(url)
+    if parsed.scheme not in {"http", "https"}:
+        raise ValueError(f"Unsupported URL scheme '{parsed.scheme}'. Only http/https allowed.")
+    if parsed.username or parsed.password:
+        raise ValueError("Refusing URL containing embedded credentials.")
+    if parsed.hostname not in APPROVED_LOOPBACK_HOSTS:
+        raise ValueError(
+            f"Refusing non-loopback target '{parsed.hostname}'. "
+            f"Allowed hosts: {sorted(APPROVED_LOOPBACK_HOSTS)}."
+        )
+    return url.rstrip("/")
+
+
+def _load_local_env_files() -> None:
+    """Load local .env files only after target URL validation succeeds."""
+    for env_path in (BACKEND_DIR.parent / ".env", BACKEND_DIR / ".env"):
+        if not env_path.is_file():
+            continue
+        for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            key = key.strip()
+            val = val.strip().strip('"').strip("'")
+            os.environ.setdefault(key, val)
+
 
 DEMO_ACCOUNTS = {
     "maya": ("maya.demo@shopease.synthetic", "DEMO_CUSTOMER_PASSWORD", "customer"),
@@ -169,13 +200,22 @@ async def _fetch_db_ground_truth(settings: Any) -> dict[str, Any]:
 
 def run_verification(base_url: str) -> list[CheckResult]:
     """Execute read-only live API verification against running SupportIQ server."""
+    safe_url = _validate_loopback_url(base_url)
+    _load_local_env_files()
     settings = get_settings()
     if settings.app_env not in {"local", "dev", "test"}:
         raise RuntimeError(f"Refusing to run live verification in APP_ENV='{settings.app_env}'.")
+    db_host = urlparse(settings.database_url).hostname
+    if db_host not in APPROVED_LOOPBACK_HOSTS:
+        raise RuntimeError(f"Refusing non-local database host '{db_host}'.")
 
     truth = asyncio.run(_fetch_db_ground_truth(settings))
+    missing_truth = [k for k, v in truth.items() if v is None]
+    if missing_truth:
+        raise RuntimeError(f"Missing required synthetic demo records in DB: {missing_truth}")
+
     results: list[CheckResult] = []
-    client = httpx2.Client(base_url=base_url, trust_env=False)
+    client = httpx2.Client(base_url=safe_url, trust_env=False, follow_redirects=False)
 
     def _record(
         endpoint: str,
@@ -537,15 +577,18 @@ def main() -> int:
 
     results = run_verification(args.base_url)
     passed = sum(1 for r in results if r.outcome == "PASS")
-    failed = sum(1 for r in results if r.outcome == "FAIL")
+    failed = sum(1 for r in results if r.outcome != "PASS")
+    missing_checks = max(0, EXPECTED_READ_ONLY_CHECKS - len(results))
     payload = {
         "total": len(results),
+        "expected_total": EXPECTED_READ_ONLY_CHECKS,
         "passed": passed,
         "failed": failed,
+        "missing_checks": missing_checks,
         "results": [r.__dict__ for r in results],
     }
     print(json.dumps(payload, indent=2))
-    return 0 if failed == 0 else 1
+    return 0 if (failed == 0 and missing_checks == 0) else 1
 
 
 if __name__ == "__main__":

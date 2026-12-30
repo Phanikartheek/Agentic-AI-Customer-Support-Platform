@@ -74,7 +74,7 @@
 
 - [x] Implemented [eight business endpoints](docs/MODULE_2_3_3_BUSINESS_APIS.md) with customer ownership checks and staff ticket resolution.
 - [x] Added explicit Pydantic v2 OpenAPI response schemas (`backend/app/schemas/business.py`), UTC normalization in `policy.py`, and eager `business_limiter` initialization.
-- [x] Verified `33/33` live API checks via `backend/scripts/verify_business_apis.py` against `supportiq` dev DB (`100%` data preserved) and documented results in [docs/MODULE_2_3_3_LIVE_API_VERIFICATION.md](./docs/MODULE_2_3_3_LIVE_API_VERIFICATION.md).
+- [x] Verified `33/33` live API checks via `backend/scripts/verify_business_apis.py` (loopback-only, redirect-disabled, read-only against `supportiq` dev DB) and positive ticket reply/resolution/concurrency tests against an isolated Uvicorn + disposable PostgreSQL DB (`70/70` `pytest` passing, consistent `ruff check` & `ruff format --check`). Documented in [docs/MODULE_2_3_3_LIVE_API_VERIFICATION.md](./docs/MODULE_2_3_3_LIVE_API_VERIFICATION.md).
 
 ## Pending tasks
 - [ ] **Module 3:** LLM Gateway (Gemini Free + OpenRouter fallback + prompt versioning)
