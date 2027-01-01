@@ -5,12 +5,14 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import PlainTextResponse
 
 from app.api.health import router as root_health_router
 from app.api.v1.router import api_v1_router
 from app.core.config import Settings, get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging
+from app.core.metrics import metrics_registry
 from app.core.middleware import RequestLoggingMiddleware
 from app.core.rate_limit import SlidingWindowRateLimiter
 from app.db.session import create_db_engine, create_session_factory
@@ -88,6 +90,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.include_router(root_health_router)
     app.include_router(api_v1_router)
+
+    @app.get("/metrics", include_in_schema=False)
+    async def prometheus_metrics() -> PlainTextResponse:
+        return PlainTextResponse(
+            metrics_registry.render_prometheus(),
+            media_type="text/plain; version=0.0.4; charset=utf-8",
+        )
 
     return app
 

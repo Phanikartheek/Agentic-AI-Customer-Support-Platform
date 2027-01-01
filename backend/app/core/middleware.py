@@ -10,6 +10,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 from app.core.logging import request_id_ctx
+from app.core.metrics import metrics_registry
 
 logger = logging.getLogger("supportiq.http")
 _VALID_REQUEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
@@ -39,6 +40,9 @@ class RequestLoggingMiddleware(BaseHTTPMiddleware):
         finally:
             duration_ms = round((time.perf_counter() - start_time) * 1000, 2)
             status_code = getattr(locals().get("response"), "status_code", 500)
+            metrics_registry.observe_http(
+                request.method, request.url.path, status_code, duration_ms / 1000.0
+            )
             logger.info(
                 "HTTP request processed",
                 extra={
