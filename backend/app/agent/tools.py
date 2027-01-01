@@ -1,0 +1,145 @@
+"""Owner-scoped deterministic backend tools for the SupportIQ agent."""
+
+import uuid
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import Settings
+from app.models import Order, OrderItem, Refund
+from app.rag.service import build_embedding_provider, format_citations, retrieve_chunks
+from app.services.policy import add_business_days, return_check
+
+
+async def tool_track_order(
+    db: AsyncSession, *, user_id: uuid.UUID, order_number: str
+) -> dict[str, Any]:
+    """Fetch owner-scoped order tracking details from PostgreSQL."""
+    order = await db.scalar(
+        select(Order).where(Order.order_number == order_number, Order.user_id == user_id)
+    )
+    if order is None:
+        return {"found": False, "order_number": order_number}
+
+    items = (await db.scalars(select(OrderItem).where(OrderItem.order_id == order.id))).all()
+    return {
+        "found": True,
+        "order_id": str(order.id),
+        "order_number": order.order_number,
+        "status": order.status,
+        "carrier": order.carrier,
+        "tracking_number": order.tracking_number,
+        "estimated_delivery_at": (
+            order.estimated_delivery_at.isoformat() if order.estimated_delivery_at else None
+        ),
+        "actual_delivery_at": (
+            order.actual_delivery_at.isoformat() if order.actual_delivery_at else None
+        ),
+        "total_amount": str(order.total_amount),
+        "item_count": len(items),
+    }
+
+
+async def tool_check_refund(
+    db: AsyncSession, *, user_id: uuid.UUID, refund_number: str
+) -> dict[str, Any]:
+    """Fetch owner-scoped refund status and deterministic 5-7 business day ETA."""
+    refund = await db.scalar(
+        select(Refund).where(Refund.refund_number == refund_number, Refund.user_id == user_id)
+    )
+    if refund is None:
+        return {"found": False, "refund_number": refund_number}
+
+    eta_from = eta_to = None
+    if refund.approved_at and refund.status in {"approved", "processing"}:
+        eta_from = add_business_days(refund.approved_at, 5).isoformat()
+        eta_to = add_business_days(refund.approved_at, 7).isoformat()
+
+    return {
+        "found": True,
+        "refund_number": refund.refund_number,
+        "status": refund.status,
+        "amount": str(refund.amount),
+        "reason": refund.reason,
+        "eta_from": eta_from,
+        "eta_to": eta_to,
+    }
+
+
+async def tool_check_return_eligibility(
+    db: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    order_number: str,
+    is_damaged: bool = False,
+) -> dict[str, Any]:
+    """Run deterministic policy return_check across the authenticated user's order items."""
+    order = await db.scalar(
+        select(Order).where(Order.order_number == order_number, Order.user_id == user_id)
+    )
+    if order is None:
+        return {"found": False, "order_number": order_number}
+
+    items = (await db.scalars(select(OrderItem).where(OrderItem.order_id == order.id))).all()
+    if not items:
+        return {"found": True, "order_number": order_number, "items": []}
+
+    now = datetime.now(UTC)
+    evaluations = []
+    any_human_review = False
+    for item in items:
+        res = return_check(
+            order.status,
+            order.actual_delivery_at,
+            item.category_snapshot,
+            item.is_returnable_snapshot,
+            is_damaged,
+            now=now,
+        )
+        if res["requires_human_review"]:
+            any_human_review = True
+        evaluations.append(
+            {
+                "product_name": item.product_name_snapshot,
+                "category": item.category_snapshot,
+                "eligible": res["eligible"],
+                "window_days": res["window_days"],
+                "requires_human_review": res["requires_human_review"],
+                "reason": res["reason"],
+            }
+        )
+    return {
+        "found": True,
+        "order_id": str(order.id),
+        "order_number": order.order_number,
+        "requires_human_review": any_human_review,
+        "items": evaluations,
+    }
+
+
+async def tool_search_knowledge(
+    db: AsyncSession, *, settings: Settings, query: str
+) -> dict[str, Any]:
+    """Retrieve grounded ShopEase policy/product chunks with traceable citations."""
+    embedder = build_embedding_provider(settings)
+    try:
+        chunks, latency_ms = await retrieve_chunks(
+            db,
+            query=query,
+            embedder=embedder,
+            top_k=settings.rag_top_k,
+            min_score=settings.rag_min_relevance_score,
+        )
+    finally:
+        aclose = getattr(embedder, "aclose", None)
+        if aclose is not None:
+            await aclose()
+
+    return {
+        "found": len(chunks) > 0,
+        "latency_ms": latency_ms,
+        "citations": format_citations(chunks),
+        "excerpts": [c.content for c in chunks],
+    }
