@@ -61,10 +61,47 @@ def test_review_and_eta():
     # Future, missing, and naive delivery timestamps
     future_res = return_check("electronics", True, "delivered", now + timedelta(days=1), False, now)
     assert not future_res["eligible"] and future_res["days_since_delivery"] is None
+    assert "missing or invalid" in future_res["reason"]
     missing_res = return_check("electronics", True, "delivered", None, False, now)
     assert not missing_res["eligible"] and missing_res["days_since_delivery"] is None
     naive_res = return_check("books", True, "delivered", datetime(2026, 12, 1), False, now)
     assert naive_res["days_since_delivery"] == 3 and naive_res["eligible"]
+    assert "subject to standard product condition verification" in naive_res["reason"]
+
+
+def test_return_check_status_specific_reasons():
+    now = datetime(2026, 12, 25, tzinfo=UTC)
+    cancelled = return_check("clothing", True, "cancelled", None, False, now)
+    assert not cancelled["eligible"]
+    assert cancelled["reason"] == "Order has been cancelled and cannot be returned."
+
+    # Even if delivered_at is inconsistently populated on a cancelled order, status wins
+    cancelled_with_date = return_check(
+        "clothing", True, "cancelled", now - timedelta(days=2), False, now
+    )
+    assert not cancelled_with_date["eligible"]
+    assert cancelled_with_date["days_since_delivery"] is None
+    assert cancelled_with_date["reason"] == "Order has been cancelled and cannot be returned."
+
+    processing = return_check("electronics", True, "processing", None, False, now)
+    assert not processing["eligible"]
+    assert processing["reason"] == "Order has not been delivered yet."
+
+    pending = return_check("electronics", True, "pending", None, False, now)
+    assert not pending["eligible"]
+    assert pending["reason"] == "Order has not been delivered yet."
+
+    shipped = return_check("books", True, "shipped", None, False, now)
+    assert not shipped["eligible"]
+    assert shipped["reason"] == "Order is in transit and cannot be returned yet."
+
+    returned = return_check("clothing", True, "returned", now - timedelta(days=3), False, now)
+    assert not returned["eligible"]
+    assert returned["reason"] == "Order has already been returned."
+
+    unknown = return_check("clothing", True, "on_hold", None, False, now)
+    assert not unknown["eligible"]
+    assert "on_hold" in unknown["reason"] and "cannot be returned" in unknown["reason"]
 
 
 @pytest.fixture

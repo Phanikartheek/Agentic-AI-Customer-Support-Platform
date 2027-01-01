@@ -119,6 +119,7 @@ async def tool_check_return_eligibility(
             select(OrderItem, Product)
             .join(Product, Product.id == OrderItem.product_id)
             .where(OrderItem.order_id == order.id)
+            .order_by(OrderItem.id)
         )
     ).all()
     if not rows:

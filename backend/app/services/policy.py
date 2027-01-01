@@ -12,6 +12,15 @@ def add_business_days(start: datetime, business_days: int) -> datetime:
     return current
 
 
+_STATUS_REJECTION_REASONS: dict[str, str] = {
+    "cancelled": "Order has been cancelled and cannot be returned.",
+    "processing": "Order has not been delivered yet.",
+    "pending": "Order has not been delivered yet.",
+    "shipped": "Order is in transit and cannot be returned yet.",
+    "returned": "Order has already been returned.",
+}
+
+
 def return_check(
     category: str,
     returnable: bool,
@@ -22,6 +31,7 @@ def return_check(
 ) -> dict:
     """Use UTC calendar days, including the final day of the window."""
     category = category.strip().casefold()
+    normalized_status = status.strip().casefold()
     window = (
         0
         if not returnable or category == "digital"
@@ -36,19 +46,32 @@ def return_check(
     )
     days = (
         (now.date() - delivered_utc.astimezone(now.tzinfo).date()).days
-        if delivered_utc and delivered_utc <= now
+        if normalized_status == "delivered" and delivered_utc and delivered_utc <= now
         else None
     )
     eligible = False
-    if damaged:
+    if normalized_status in _STATUS_REJECTION_REASONS:
+        reason = _STATUS_REJECTION_REASONS[normalized_status]
+    elif normalized_status != "delivered":
+        reason = (
+            f"Order with status '{normalized_status or 'unknown'}' cannot be returned "
+            "because it has not been delivered."
+        )
+    elif damaged:
         reason = "Damage requires human review."
-    elif status != "delivered" or days is None:
-        reason = "Delivery has not been confirmed."
+    elif days is None:
+        reason = "Delivery has not been confirmed because the delivery date is missing or invalid."
     elif not window:
         reason = "This item is non-returnable."
     else:
         eligible = days <= window
-        reason = f"Item is {'within' if eligible else 'outside'} the {window}-day return window."
+        if eligible:
+            reason = (
+                f"Item is within the {window}-day return window "
+                "(subject to standard product condition verification)."
+            )
+        else:
+            reason = f"Item is outside the {window}-day return window."
     return dict(
         category=category,
         window_days=window,

@@ -580,3 +580,117 @@ def test_ticket_intent_routing_ownership_and_context_postgres(rbac_fixture) -> N
         agent_list = client.get("/api/v1/tickets", headers=agent).json()["items"]
         tkt_uuid = next(it["ticket_id"] for it in agent_list if it["ticket_number"] == tkt_num)
         assert client.get(f"/api/v1/tickets/{tkt_uuid}", headers=cust_b).status_code == 404
+
+
+def test_return_eligibility_status_specific_reasons_postgres(rbac_fixture) -> None:
+    """Verify BUG-007 status-specific rejection reasons across chatbot and return-check API."""
+    settings = rbac_fixture["settings"].model_copy(
+        update={"llm_enabled": False, "rag_min_relevance_score": 0.15}
+    )
+    tok = rbac_fixture["tokens"]
+    cust_a = {"Authorization": f"Bearer {tok['cust_a']}"}
+    cust_b = {"Authorization": f"Bearer {tok['cust_b']}"}
+
+    async def _seed_orders() -> dict[str, tuple[str, str]]:
+        from app.models import Order, OrderItem, Product
+
+        engine = create_db_engine(settings)
+        tag = uuid4().hex[:6].upper()
+        specs = [
+            ("cancelled", f"ORD-CANC-{tag}", "clothing", True, None),
+            ("processing", f"ORD-PROC-{tag}", "electronics", True, None),
+            ("shipped", f"ORD-SHIP-{tag}", "books", True, None),
+            (
+                "delivered",
+                f"ORD-DELV-{tag}",
+                "clothing",
+                True,
+                datetime.now(UTC) - timedelta(days=3),
+            ),
+        ]
+        out: dict[str, tuple[str, str]] = {}
+        try:
+            async with create_session_factory(engine).begin() as db:
+                for idx, (st, ord_num, cat, ret, deliv) in enumerate(specs):
+                    prod = Product(
+                        sku=f"SKU-B7-{tag}-{idx}",
+                        name=f"Item-{st}",
+                        category=cat,
+                        price=499,
+                        is_returnable=ret,
+                        stock_qty=5,
+                    )
+                    db.add(prod)
+                    await db.flush()
+                    ord_row = Order(
+                        order_number=ord_num,
+                        user_id=rbac_fixture["cust_a"].id,
+                        status=st,
+                        total_amount=499,
+                        delivered_at=deliv,
+                        estimated_delivery_at=datetime.now(UTC) - timedelta(days=1),
+                    )
+                    db.add(ord_row)
+                    await db.flush()
+                    item = OrderItem(
+                        order_id=ord_row.id,
+                        product_id=prod.id,
+                        quantity=1,
+                        unit_price=499,
+                        category_snapshot=cat,
+                    )
+                    db.add(item)
+                    await db.flush()
+                    out[st] = (ord_num, str(item.id))
+        finally:
+            await engine.dispose()
+        return out
+
+    seeded = asyncio.run(_seed_orders())
+
+    with TestClient(create_app(settings=settings)) as client:
+        c_a = client.post("/api/v1/conversations", json={}, headers=cust_a).json()["id"]
+        c_b = client.post("/api/v1/conversations", json={}, headers=cust_b).json()["id"]
+
+        expected = {
+            "cancelled": "Order has been cancelled and cannot be returned.",
+            "processing": "Order has not been delivered yet.",
+            "shipped": "Order is in transit and cannot be returned yet.",
+            "delivered": "subject to standard product condition verification",
+        }
+        for st, (ord_num, item_id) in seeded.items():
+            chat_res = client.post(
+                f"/api/v1/conversations/{c_a}/messages",
+                json={"content": f"Can I return order {ord_num}?"},
+                headers=cust_a,
+            )
+            assert chat_res.status_code == 200
+            reply = chat_res.json()["assistant_message"]["content"]
+            assert expected[st] in reply
+
+            api_res = client.post(
+                f"/api/v1/orders/{ord_num}/return-check",
+                json={"order_item_id": item_id, "is_damaged": False},
+                headers=cust_a,
+            )
+            assert api_res.status_code == 200
+            assert expected[st] in api_res.json()["reason"]
+            assert api_res.json()["eligible"] is (st == "delivered")
+
+        # Cross-customer ownership check: cust_b cannot check cust_a's cancelled order
+        canc_num, canc_item = seeded["cancelled"]
+        assert (
+            client.post(
+                f"/api/v1/orders/{canc_num}/return-check",
+                json={"order_item_id": canc_item, "is_damaged": False},
+                headers=cust_b,
+            ).status_code
+            == 404
+        )
+        b_chat = client.post(
+            f"/api/v1/conversations/{c_b}/messages",
+            json={"content": f"Can I return order {canc_num}?"},
+            headers=cust_b,
+        )
+        assert b_chat.status_code == 200
+        assert "could not find order" in b_chat.json()["assistant_message"]["content"].lower()
