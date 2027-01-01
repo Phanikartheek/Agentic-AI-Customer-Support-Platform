@@ -101,6 +101,6 @@ export interface TicketSummary {
 }
 
 export interface TicketDetail extends TicketSummary {
-  ai_summary: string;
+  ai_summary?: string;
   replies: TicketMessageItem[];
 }

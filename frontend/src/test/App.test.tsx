@@ -149,7 +149,6 @@ describe("SupportIQ Frontend", () => {
             priority: "high",
             created_at: "2026-12-22T00:00:00Z",
             resolved_at: null,
-            ai_summary: "[AI-Generated Summary] Damaged item",
             replies: [
               {
                 id: "rep-1",
@@ -178,6 +177,7 @@ describe("SupportIQ Frontend", () => {
     await waitFor(() => expect(screen.getByText("TKT-DEMO-001")).toBeInTheDocument());
     fireEvent.click(screen.getByRole("button", { name: /^View$/i }));
     await waitFor(() => expect(screen.getByText("We are investigating.")).toBeInTheDocument());
+    expect(screen.queryByText(/AI-Generated Summary/i)).not.toBeInTheDocument();
   });
 
   it("submits feedback once, shows confirmation, disables buttons, and restores persisted rating", async () => {

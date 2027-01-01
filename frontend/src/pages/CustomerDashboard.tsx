@@ -518,8 +518,10 @@ export function CustomerDashboard() {
               <p className="text-sm text-slate-500">Select a ticket to view updates.</p>
             ) : (
               <div className="space-y-3 text-sm">
-                <div className="rounded border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-900">
-                  {selectedTicket.ai_summary}
+                <div className="rounded border border-slate-200 bg-slate-50 p-2.5 text-xs text-slate-700">
+                  <span className="font-semibold">{selectedTicket.ticket_number}</span> · Status:{" "}
+                  <span className="font-medium">{selectedTicket.status}</span> · Priority:{" "}
+                  {selectedTicket.priority}
                 </div>
                 <div className="max-h-60 space-y-2 overflow-y-auto">
                   {selectedTicket.replies.map((m) => (

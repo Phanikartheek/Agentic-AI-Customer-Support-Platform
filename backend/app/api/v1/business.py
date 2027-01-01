@@ -22,6 +22,7 @@ from app.dependencies.authorization import (
 )
 from app.models import Order, OrderItem, Product, Refund, Ticket, TicketMessage, User
 from app.schemas.business import (
+    CustomerTicketDetailResponse,
     OrderDetailResponse,
     OrderItemView,
     OrderTrackingResponse,
@@ -219,21 +220,26 @@ def message_view(msg: TicketMessage) -> TicketMessageResponse:
 
 @router.get(
     "/tickets/{id}",
-    response_model=TicketDetailResponse,
+    response_model=TicketDetailResponse | CustomerTicketDetailResponse,
     tags=["Tickets"],
     summary="Get support ticket details and chronological replies",
 )
-async def thread(id: UUID, ticket: AccessibleTicket, db: DB) -> TicketDetailResponse:
-    """Return ticket summary, AI summary, and ordered replies."""
+async def thread(
+    id: UUID, ticket: AccessibleTicket, user: Reader, db: DB
+) -> TicketDetailResponse | CustomerTicketDetailResponse:
+    """Return customer-safe ticket details or staff view with internal AI summary."""
     messages = await db.scalars(
         select(TicketMessage)
         .where(TicketMessage.ticket_id == ticket.id)
         .order_by(TicketMessage.created_at, TicketMessage.id)
     )
+    reply_views = [message_view(m) for m in messages]
+    if user.role.name == RoleName.CUSTOMER:
+        return CustomerTicketDetailResponse(**summary(ticket).model_dump(), replies=reply_views)
     return TicketDetailResponse(
         **summary(ticket).model_dump(),
         ai_summary=ticket.ai_summary,
-        replies=[message_view(m) for m in messages],
+        replies=reply_views,
     )
 
 

@@ -156,7 +156,10 @@ export function AgentDashboard() {
               </div>
 
               <div className="rounded border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-                {selected.ai_summary}
+                <div className="mb-1 font-semibold uppercase tracking-wide text-amber-800">
+                  Internal Escalation Summary (Staff Only)
+                </div>
+                <div className="whitespace-pre-line">{selected.ai_summary}</div>
               </div>
 
               <div className="max-h-64 space-y-2 overflow-y-auto rounded border border-slate-100 bg-slate-50 p-3">

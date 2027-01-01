@@ -204,6 +204,15 @@ async def send_chat_message(
     ticket_id = None
     ticket_number = None
     if outcome.escalate:
+        verified_findings = (
+            [f"Tool '{outcome.tool_used}' executed: {outcome.reply}"] if outcome.tool_used else []
+        )
+        actions_taken = [
+            f"Ran tool '{outcome.tool_used}'."
+            if outcome.tool_used
+            else "Assessed customer request.",
+            "Escalated conversation to human support; ticket created.",
+        ]
         ticket, _ = await create_or_get_escalation_ticket(
             db,
             conversation=conv,
@@ -212,6 +221,12 @@ async def send_chat_message(
             escalation_reason=outcome.escalation_reason or "Escalated by support assistant.",
             priority=outcome.escalation_priority,
             order_id=outcome.related_order_id,
+            settings=settings,
+            primary_provider=primary_llm,
+            fallback_provider=fallback_llm,
+            request_id=req_id,
+            verified_findings=verified_findings,
+            actions_taken=actions_taken,
         )
         ticket_id = ticket.id
         ticket_number = ticket.ticket_number
