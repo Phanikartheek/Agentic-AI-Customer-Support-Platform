@@ -694,3 +694,105 @@ def test_return_eligibility_status_specific_reasons_postgres(rbac_fixture) -> No
         )
         assert b_chat.status_code == 200
         assert "could not find order" in b_chat.json()["assistant_message"]["content"].lower()
+
+
+def test_ticket_clarification_and_invalid_input_postgres(rbac_fixture) -> None:
+    """Verify BUG-008 stale ticket reference handling and BUG-010 invalid input protection."""
+    from uuid import UUID
+
+    from sqlalchemy import func, select
+
+    from app.models import AIExecutionLog, Conversation, Ticket
+
+    settings = rbac_fixture["settings"].model_copy(
+        update={"llm_enabled": True, "rag_min_relevance_score": 0.15}
+    )
+    tok = rbac_fixture["tokens"]
+    cust_a = {"Authorization": f"Bearer {tok['cust_a']}"}
+    cust_b = {"Authorization": f"Bearer {tok['cust_b']}"}
+
+    async def _counts() -> tuple[int, int]:
+        engine = create_db_engine(settings)
+        try:
+            async with create_session_factory(engine)() as db:
+                tkt_cnt = int(await db.scalar(select(func.count()).select_from(Ticket)) or 0)
+                log_cnt = int(
+                    await db.scalar(select(func.count()).select_from(AIExecutionLog)) or 0
+                )
+                return tkt_cnt, log_cnt
+        finally:
+            await engine.dispose()
+
+    async def _conv_status(conv_id: str) -> str:
+        engine = create_db_engine(settings)
+        try:
+            async with create_session_factory(engine)() as db:
+                conv = await db.get(Conversation, UUID(conv_id))
+                assert conv is not None
+                return conv.status
+        finally:
+            await engine.dispose()
+
+    with TestClient(create_app(settings=settings)) as client:
+        # 1. BUG-008: Repeated no-ID ticket inquiry must always ask for ticket number
+        c_clarify = client.post("/api/v1/conversations", json={}, headers=cust_a).json()["id"]
+        for _ in range(2):
+            r = client.post(
+                f"/api/v1/conversations/{c_clarify}/messages",
+                json={"content": "What is the status of my support ticket?"},
+                headers=cust_a,
+            )
+            assert r.status_code == 200
+            assert "provide your support ticket number" in r.json()["assistant_message"]["content"]
+            assert "TKT-DEMO-001" not in r.json()["assistant_message"]["content"]
+
+        # 2. BUG-008: Failed/unknown ticket in history is NOT reused when user asks without an ID
+        r_unk = client.post(
+            f"/api/v1/conversations/{c_clarify}/messages",
+            json={"content": "Check ticket TKT-UNKNOWN-999"},
+            headers=cust_a,
+        )
+        assert r_unk.status_code == 200
+        assert "could not find that support ticket" in r_unk.json()["assistant_message"]["content"]
+
+        r_after_unk = client.post(
+            f"/api/v1/conversations/{c_clarify}/messages",
+            json={"content": "What is the status of my support ticket?"},
+            headers=cust_a,
+        )
+        assert r_after_unk.status_code == 200
+        assert (
+            "provide your support ticket number"
+            in r_after_unk.json()["assistant_message"]["content"]
+        )
+
+        # 3. BUG-010: Invalid inputs ('\\', whitespace, punctuation) create 0 tickets & 0 LLM logs
+        before_tickets, before_logs = asyncio.run(_counts())
+        c_inv = client.post("/api/v1/conversations", json={}, headers=cust_b).json()["id"]
+        for bad_msg in ("\\", "   ", "???", "..."):
+            r_bad = client.post(
+                f"/api/v1/conversations/{c_inv}/messages",
+                json={"content": bad_msg},
+                headers=cust_b,
+            )
+            assert r_bad.status_code == 200
+            body = r_bad.json()
+            assert body["escalated"] is False
+            assert body["ticket_id"] is None
+            assert body["ticket_number"] is None
+            assert "valid question" in body["assistant_message"]["content"].lower()
+
+        after_tickets, after_logs = asyncio.run(_counts())
+        assert after_tickets == before_tickets
+        assert after_logs == before_logs
+        assert asyncio.run(_conv_status(c_inv)) == "active"
+
+        # 4. BUG-010: Explicit short human-support request ('agent') still escalates properly
+        r_agent = client.post(
+            f"/api/v1/conversations/{c_inv}/messages",
+            json={"content": "agent"},
+            headers=cust_b,
+        )
+        assert r_agent.status_code == 200
+        assert r_agent.json()["escalated"] is True
+        assert r_agent.json()["ticket_number"] is not None

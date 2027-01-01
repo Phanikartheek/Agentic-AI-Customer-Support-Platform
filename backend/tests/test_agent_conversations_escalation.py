@@ -248,3 +248,31 @@ def test_ticket_entity_extraction_heuristic_intent_and_reply_validator() -> None
     )
     assert "TKT-OTHER-999" not in blocked
     assert "could not verify" in blocked.lower()
+
+
+def test_meaningless_input_guard_preserves_short_and_multilingual_messages() -> None:
+    """Verify BUG-010 rejects empty/punctuation-only inputs without blocking valid short queries."""
+    import asyncio
+    from uuid import uuid4
+
+    from app.agent.workflow import _is_meaningless_input, run_support_agent
+    from app.core.config import Settings
+
+    for bad in ("", "   ", "\\", "???", "...", "!!!", "/@#$%"):
+        assert _is_meaningless_input(bad) is True
+
+    for valid in ("hi", "ok", "yes", "1", "agent", "నా ఆర్డర్ ఎక్కడ ఉంది?"):
+        assert _is_meaningless_input(valid) is False
+
+    outcome = asyncio.run(
+        run_support_agent(
+            db=None,  # type: ignore[arg-type]
+            settings=Settings(),
+            user_id=uuid4(),
+            message="\\",
+        )
+    )
+    assert outcome.escalate is False
+    assert outcome.steps_executed == 0
+    assert outcome.llm_decision is None
+    assert "valid question" in outcome.reply.lower()

@@ -189,6 +189,12 @@ def validate_agent_reply(
     return reply
 
 
+def _is_meaningless_input(message: str) -> bool:
+    """Return True for empty, whitespace-only, or punctuation/symbol-only inputs."""
+    stripped = message.strip()
+    return not stripped or not any(ch.isalnum() for ch in stripped)
+
+
 async def run_support_agent(
     *,
     db: AsyncSession,
@@ -202,6 +208,18 @@ async def run_support_agent(
     fallback_provider: Provider | None = None,
 ) -> AgentOutcome:
     """Execute bounded stateful workflow: validate -> classify -> extract -> tool -> validate."""
+    if _is_meaningless_input(message):
+        return AgentOutcome(
+            reply=(
+                "Please enter a valid question or message so I can help you with your "
+                "order, refund, ticket, or policy inquiry."
+            ),
+            intent="other",
+            escalate=False,
+            steps_executed=0,
+            llm_decision=None,
+        )
+
     steps = 0
     executed_tools: set[str] = set()
     allowed_orders: set[str] = set()
@@ -293,12 +311,13 @@ async def run_support_agent(
         )
     )
     if is_ticket_query:
+        clarification_reply = (
+            "Please provide your support ticket number (found in your Tickets tab) "
+            "so I can check its status."
+        )
         if not entities.ticket_number:
             return AgentOutcome(
-                reply=(
-                    "Please provide your support ticket number (for example, TKT-DEMO-001) "
-                    "so I can check its status, or check the Tickets tab."
-                ),
+                reply=clarification_reply,
                 intent="ticket_status",
                 steps_executed=steps,
                 llm_decision=llm_decision,
@@ -310,6 +329,14 @@ async def run_support_agent(
                 db, user_id=user_id, ticket_number=entities.ticket_number
             )
             if not data["found"]:
+                if entities.ticket_resolved_from_history:
+                    return AgentOutcome(
+                        reply=clarification_reply,
+                        intent="ticket_status",
+                        tool_used="check_ticket",
+                        steps_executed=steps,
+                        llm_decision=llm_decision,
+                    )
                 return AgentOutcome(
                     reply=(
                         "I could not find that support ticket under your account. "
