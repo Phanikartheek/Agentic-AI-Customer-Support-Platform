@@ -18,7 +18,9 @@ pytestmark = pytest.mark.postgres
 
 def test_end_to_end_agent_memory_and_escalation_postgres(rbac_fixture) -> None:
     """Verify RAG chat, multi-turn order/return/refund tools, feedback, and escalation in DB."""
-    settings = rbac_fixture["settings"].model_copy(update={"llm_enabled": False})
+    settings = rbac_fixture["settings"].model_copy(
+        update={"llm_enabled": False, "rag_min_relevance_score": 0.15}
+    )
     tok = rbac_fixture["tokens"]
     cust_a = {"Authorization": f"Bearer {tok['cust_a']}"}
     cust_b = {"Authorization": f"Bearer {tok['cust_b']}"}
@@ -247,3 +249,89 @@ def test_end_to_end_agent_memory_and_escalation_postgres(rbac_fixture) -> None:
         cust_view = client.get(f"/api/v1/tickets/{ticket_id}", headers=cust_a).json()
         assert cust_view["status"] == "resolved"
         assert any(m["content"] == "Replacement confirmed." for m in cust_view["replies"])
+
+
+def test_general_policy_vs_order_context_routing_postgres(rbac_fixture) -> None:
+    """Verify all 7 policy vs order-context routing scenarios against live PostgreSQL + RAG."""
+    settings = rbac_fixture["settings"].model_copy(
+        update={"llm_enabled": False, "rag_min_relevance_score": 0.15}
+    )
+    tok = rbac_fixture["tokens"]
+    cust_a = {"Authorization": f"Bearer {tok['cust_a']}"}
+    admin = {"Authorization": f"Bearer {tok['admin']}"}
+
+    app = create_app(settings=settings)
+    with TestClient(app) as client:
+        # Ensure KB has general return policy doc alongside existing electronics doc
+        assert (
+            client.post(
+                "/api/v1/knowledge/documents",
+                json={
+                    "title": "ShopEase General Return Policy Overview",
+                    "doc_type": "return_policy",
+                    "content": (
+                        "ShopEase general return policy: default return window is 14 days "
+                        "from delivery. Electronics have a 7-day return window."
+                    ),
+                },
+                headers=admin,
+            ).status_code
+            == 201
+        )
+
+        # Fresh conversation: scenarios 1, 2, 3
+        c_fresh = client.post("/api/v1/conversations", headers=cust_a).json()["id"]
+        for q in (
+            "What is your return policy?",
+            "Explain the general return policy of ShopEase.",
+            "What is the return window for electronics?",
+        ):
+            r = client.post(
+                f"/api/v1/conversations/{c_fresh}/messages",
+                json={"content": q},
+                headers=cust_a,
+            )
+            assert r.status_code == 200
+            msg = r.json()["assistant_message"]
+            assert msg["citations"], f"Expected RAG citations for: {q}"
+            assert "ORD-" not in msg["content"]
+
+        # Conversation with prior order ORD-PG-001: scenarios 4, 5, 6
+        c_ord = client.post("/api/v1/conversations", headers=cust_a).json()["id"]
+        r_ord = client.post(
+            f"/api/v1/conversations/{c_ord}/messages",
+            json={"content": "Can I return order ORD-PG-001?"},
+            headers=cust_a,
+        )
+        assert r_ord.status_code == 200
+        assert "ORD-PG-001" in r_ord.json()["assistant_message"]["content"]
+
+        r_anaphora = client.post(
+            f"/api/v1/conversations/{c_ord}/messages",
+            json={"content": "Can I return it?"},
+            headers=cust_a,
+        )
+        assert r_anaphora.status_code == 200
+        assert "ORD-PG-001" in r_anaphora.json()["assistant_message"]["content"]
+
+        r_general_after_order = client.post(
+            f"/api/v1/conversations/{c_ord}/messages",
+            json={"content": "What is your return policy?"},
+            headers=cust_a,
+        )
+        assert r_general_after_order.status_code == 200
+        gen_msg = r_general_after_order.json()["assistant_message"]
+        assert gen_msg["citations"]
+        assert "ORD-PG-001" not in gen_msg["content"]
+
+        # Scenario 7: Missing KB information -> honest escalation without fabrication
+        r_missing = client.post(
+            f"/api/v1/conversations/{c_fresh}/messages",
+            json={"content": "What is the recipe for chocolate cake?"},
+            headers=cust_a,
+        )
+        assert r_missing.status_code == 200
+        assert r_missing.json()["escalated"] is True
+        assert "do not have enough verified information" in (
+            r_missing.json()["assistant_message"]["content"].lower()
+        )

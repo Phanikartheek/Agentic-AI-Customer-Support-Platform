@@ -6,7 +6,11 @@ from datetime import UTC, datetime
 from fastapi.testclient import TestClient
 
 from app.agent.entities import extract_entities
-from app.agent.workflow import _heuristic_intent, validate_agent_reply
+from app.agent.workflow import (
+    _heuristic_intent,
+    _should_check_order_return,
+    validate_agent_reply,
+)
 from app.core.config import Settings
 from app.db.session import get_db
 from app.main import create_app
@@ -129,3 +133,25 @@ def test_prompt_injection_and_unverified_id_blocking() -> None:
     assert "REF-FAKE-777" not in blocked
     assert "ORD-OTHER-999" not in blocked
     assert "could not verify" in blocked.lower()
+
+
+def test_should_check_order_return_distinguishes_general_policy_and_anaphora() -> None:
+    history = ["Where is my order ORD-DEMO-003?"]
+    # General policy questions must NOT use historical order_number
+    for q in (
+        "What is your return policy?",
+        "Explain the general return policy of ShopEase.",
+        "What is the return window for electronics?",
+    ):
+        ent = extract_entities(q, history)
+        assert ent.resolved_from_history is True
+        assert _should_check_order_return(q, ent) is False
+
+    # Explicit order ID or anaphoric order reference DOES use check_return
+    ent_explicit = extract_entities("Can I return order ORD-DEMO-003?", history)
+    assert ent_explicit.resolved_from_history is False
+    assert _should_check_order_return("Can I return order ORD-DEMO-003?", ent_explicit) is True
+
+    ent_anaphora = extract_entities("Can I return it?", history)
+    assert ent_anaphora.resolved_from_history is True
+    assert _should_check_order_return("Can I return it?", ent_anaphora) is True

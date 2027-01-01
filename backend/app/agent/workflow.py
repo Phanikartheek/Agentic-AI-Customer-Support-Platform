@@ -21,6 +21,26 @@ from app.llm.service import classify_customer_message
 _MAX_STEPS = 5
 _ORDER_IN_TEXT_RE = re.compile(r"\bORD-[A-Z0-9-]{3,32}\b", re.IGNORECASE)
 _REFUND_IN_TEXT_RE = re.compile(r"\bREF-[A-Z0-9-]{3,32}\b", re.IGNORECASE)
+_ORDER_ANAPHORA_RE = re.compile(
+    r"\b(it|this|that|my order|the order|my item|the item|"
+    r"my product|the product|purchase|package|shipment)\b",
+    re.IGNORECASE,
+)
+_GENERAL_POLICY_RE = re.compile(
+    r"\b(policy|policies|general|overview|rules?|window|electronics|books?|clothing|footwear|digital)\b",
+    re.IGNORECASE,
+)
+
+
+def _should_check_order_return(message: str, entities: ExtractedEntities) -> bool:
+    """Return True only when a return query targets a specific order rather than general policy."""
+    if not entities.order_number:
+        return False
+    if not entities.resolved_from_history:
+        return True
+    if _GENERAL_POLICY_RE.search(message):
+        return False
+    return bool(_ORDER_ANAPHORA_RE.search(message))
 
 
 @dataclass(frozen=True)
@@ -205,7 +225,9 @@ async def run_support_agent(
 
     # Step 4: Route to authorized transactional tool or RAG knowledge base
     if classification.intent == "order_tracking" or (
-        entities.order_number and classification.intent not in {"return_policy", "refund_status"}
+        entities.order_number
+        and not entities.resolved_from_history
+        and classification.intent not in {"return_policy", "refund_status"}
     ):
         if not entities.order_number:
             return AgentOutcome(
@@ -326,7 +348,7 @@ async def run_support_agent(
 
     if (
         classification.intent == "return_policy"
-        and entities.order_number
+        and _should_check_order_return(message, entities)
         and "check_return" not in executed_tools
         and steps < _MAX_STEPS
     ):
