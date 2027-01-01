@@ -16,7 +16,7 @@ from app.agent.tools import (
 )
 from app.core.config import Settings
 from app.llm.gateway import Classification, Decision, Provider
-from app.llm.service import classify_customer_message
+from app.llm.service import classify_customer_message, synthesize_grounded_answer
 
 _MAX_STEPS = 5
 _ORDER_IN_TEXT_RE = re.compile(r"\bORD-[A-Z0-9-]{3,32}\b", re.IGNORECASE)
@@ -114,6 +114,34 @@ def _heuristic_intent(message: str, entities: ExtractedEntities) -> Classificati
         refund_approval_requested=refund_approve,
         uncertain=True,
     )
+
+
+def _extractive_fallback_answer(
+    query: str, citations: list[dict[str, Any]], excerpts: list[str]
+) -> tuple[str, list[dict[str, Any]]]:
+    """Build a concise, deterministic answer when LLM synthesis is unavailable."""
+    top_cit = citations[0]
+    top_excerpt = excerpts[0]
+    lower_q = query.lower()
+    if any(k in lower_q for k in ("general", "overview", "complete", "explain")):
+        return (
+            f"{top_excerpt} (Source: {top_cit['title']} v{top_cit['version']})",
+            [top_cit],
+        )
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", top_excerpt) if s.strip()]
+    q_terms = {
+        t.strip(".,?!:;()[]\"'").lower() for t in query.split() if len(t.strip(".,?!:;()[]\"'")) > 2
+    }
+    if sentences and q_terms:
+        scored = sorted(
+            sentences,
+            key=lambda s: sum(1 for t in q_terms if t in s.lower()),
+            reverse=True,
+        )
+        best = scored[0]
+        if sum(1 for t in q_terms if t in best.lower()) > 0:
+            return f"{best} (Source: {top_cit['title']} v{top_cit['version']})", [top_cit]
+    return f"{top_excerpt} (Source: {top_cit['title']} v{top_cit['version']})", [top_cit]
 
 
 def validate_agent_reply(reply: str, *, allowed_orders: set[str], allowed_refunds: set[str]) -> str:
@@ -392,20 +420,66 @@ async def run_support_agent(
             llm_decision=llm_decision,
         )
 
-    # Step 5: Policy / FAQ / Product RAG search
+    # Step 5: Policy / FAQ / Product RAG search + grounded answer synthesis
     if "search_knowledge" not in executed_tools and steps < _MAX_STEPS:
         executed_tools.add("search_knowledge")
         steps += 1
         rag = await tool_search_knowledge(db, settings=settings, query=message)
         if rag["found"]:
-            top_citation = rag["citations"][0]
+            synth_excerpts = rag.get("chunks") or [
+                {
+                    "document_id": c["document_id"],
+                    "title": c["title"],
+                    "version": c["version"],
+                    "content": txt,
+                }
+                for c, txt in zip(rag["citations"], rag["excerpts"], strict=False)
+            ]
+            grounded, _ = await synthesize_grounded_answer(
+                message,
+                excerpts=synth_excerpts,
+                settings=settings,
+                primary=primary_provider,
+                fallback=fallback_provider,
+                db=db,
+                conversation_id=conversation_id,
+                request_id=request_id,
+            )
+            if grounded is not None:
+                if not grounded.supported:
+                    return AgentOutcome(
+                        reply=(
+                            "I do not have enough verified information to answer that confidently. "
+                            "I have escalated this conversation to a human support agent."
+                        ),
+                        intent=classification.intent,
+                        escalate=True,
+                        escalation_reason="Retrieved knowledge did not support customer query.",
+                        escalation_priority="medium",
+                        steps_executed=steps,
+                        llm_decision=llm_decision,
+                    )
+                cited_set = set(grounded.cited_doc_ids)
+                used_citations = (
+                    [c for c in rag["citations"] if c["document_id"] in cited_set]
+                    if cited_set
+                    else [rag["citations"][0]]
+                )
+                return AgentOutcome(
+                    reply=grounded.answer,
+                    intent=classification.intent,
+                    citations=used_citations,
+                    tool_used="search_knowledge",
+                    steps_executed=steps,
+                    llm_decision=llm_decision,
+                )
+            fallback_reply, fallback_cits = _extractive_fallback_answer(
+                message, rag["citations"], rag["excerpts"]
+            )
             return AgentOutcome(
-                reply=(
-                    f"{rag['excerpts'][0]} "
-                    f"(Source: {top_citation['title']} v{top_citation['version']})"
-                ),
+                reply=fallback_reply,
                 intent=classification.intent,
-                citations=rag["citations"],
+                citations=fallback_cits,
                 tool_used="search_knowledge",
                 steps_executed=steps,
                 llm_decision=llm_decision,

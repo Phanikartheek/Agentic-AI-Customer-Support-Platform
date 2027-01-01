@@ -84,4 +84,17 @@ SHOPEASE_KNOWLEDGE_DOCUMENTS: tuple[dict[str, str], ...] = (
             "Support agents review escalated tickets, reply to customers, and resolve tickets."
         ),
     },
+    {
+        "title": "ShopEase Gift Wrapping Policy",
+        "doc_type": "policy",
+        "source_filename": "gift_wrapping_policy.md",
+        "content": (
+            "ShopEase Gift Wrapping Policy. "
+            "Gift wrapping is available for eligible physical items at ₹49 per eligible "
+            "physical item. "
+            "Customers may include a personalized gift message with a maximum length of "
+            "150 characters. "
+            "Digital products, software licenses, and e-books are not eligible for gift wrapping."
+        ),
+    },
 )

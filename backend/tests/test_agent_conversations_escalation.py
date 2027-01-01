@@ -1,5 +1,7 @@
 """Offline unit tests for Module 5 Agent, Module 6 Conversation Memory, and Module 7 Escalation."""
 
+import asyncio
+import json
 import uuid
 from datetime import UTC, datetime
 
@@ -7,12 +9,15 @@ from fastapi.testclient import TestClient
 
 from app.agent.entities import extract_entities
 from app.agent.workflow import (
+    _extractive_fallback_answer,
     _heuristic_intent,
     _should_check_order_return,
     validate_agent_reply,
 )
 from app.core.config import Settings
 from app.db.session import get_db
+from app.llm.gateway import Completion, TemporaryFailure
+from app.llm.service import synthesize_grounded_answer
 from app.main import create_app
 from app.models.conversation import Message
 from app.services.escalation_service import build_ai_summary
@@ -155,3 +160,66 @@ def test_should_check_order_return_distinguishes_general_policy_and_anaphora() -
     ent_anaphora = extract_entities("Can I return it?", history)
     assert ent_anaphora.resolved_from_history is True
     assert _should_check_order_return("Can I return it?", ent_anaphora) is True
+
+
+def test_synthesize_grounded_answer_fallback_and_citation_filtering() -> None:
+    class FailingPrimary:
+        name = "gemini"
+        model_id = "gemini-3.1-flash-lite"
+
+        async def complete(self, *, system: str, message: str, schema: dict):
+            raise TemporaryFailure("simulated_timeout")
+
+    class GoodFallback:
+        name = "openrouter"
+        model_id = "openrouter/free"
+
+        async def complete(self, *, system: str, message: str, schema: dict):
+            return Completion(
+                payload=json.dumps(
+                    {
+                        "supported": True,
+                        "answer": "Gift wrapping costs ₹49 per eligible physical item.",
+                        "cited_doc_ids": ["doc-gift-1", "nonexistent-doc-999"],
+                    }
+                ),
+                input_tokens=120,
+                output_tokens=20,
+            )
+
+    settings = Settings(_env_file=None, app_env="test", llm_enabled=True)
+    excerpts = [
+        {
+            "document_id": "doc-gift-1",
+            "title": "ShopEase Gift Wrapping Policy",
+            "version": 1,
+            "content": "Gift wrapping is available at ₹49 per eligible physical item.",
+        }
+    ]
+    ans, _ = asyncio.run(
+        synthesize_grounded_answer(
+            "How much does gift wrapping cost?",
+            excerpts=excerpts,
+            settings=settings,
+            primary=FailingPrimary(),
+            fallback=GoodFallback(),
+        )
+    )
+    assert ans is not None
+    assert ans.supported is True
+    assert "₹49" in ans.answer
+    assert ans.cited_doc_ids == ["doc-gift-1"]
+
+    # Extractive fallback returns concise relevant sentence when LLM is disabled
+    fb_reply, fb_cits = _extractive_fallback_answer(
+        "What is the maximum length of a personalized gift message?",
+        [{"document_id": "doc-gift-1", "title": "ShopEase Gift Wrapping Policy", "version": 1}],
+        [
+            "Gift wrapping costs ₹49 per eligible physical item. "
+            "Customers may include a personalized gift message with a maximum length of "
+            "150 characters. Digital products are not eligible."
+        ],
+    )
+    assert "150 characters" in fb_reply
+    assert "₹49" not in fb_reply
+    assert len(fb_cits) == 1

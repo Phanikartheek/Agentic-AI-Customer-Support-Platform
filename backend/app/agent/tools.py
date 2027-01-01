@@ -146,4 +146,13 @@ async def tool_search_knowledge(
         "latency_ms": latency_ms,
         "citations": format_citations(chunks),
         "excerpts": [c.content for c in chunks],
+        "chunks": [
+            {
+                "document_id": str(c.document_id),
+                "title": c.title,
+                "version": c.version,
+                "content": c.content,
+            }
+            for c in chunks
+        ],
     }
