@@ -60,6 +60,13 @@ class IngestionResult:
     skipped_duplicate: bool
 
 
+def _model_key(embedder: EmbeddingProvider) -> str:
+    """Never truncate provider identifiers into colliding vector spaces."""
+    if not 1 <= len(embedder.model_name) <= 64:
+        raise ValueError("Embedding model identifier must be 1 to 64 characters.")
+    return embedder.model_name
+
+
 def build_embedding_provider(settings: Settings) -> EmbeddingProvider:
     """Return GeminiEmbeddingProvider when configured, else offline deterministic embedder."""
     if settings.llm_enabled and settings.gemini_api_key is not None:
@@ -137,6 +144,10 @@ async def ingest_document(
 
     digest = content_sha256(cleaned_body)
 
+    # Serialize duplicate detection and version allocation for one logical document.
+    await db.execute(
+        select(func.pg_advisory_xact_lock(func.hashtext(clean_type), func.hashtext(clean_title)))
+    )
     existing_active = await db.scalar(
         select(Document)
         .where(
@@ -150,7 +161,12 @@ async def ingest_document(
     if existing_active is not None:
         first_chunk_meta = await db.scalar(
             select(DocumentChunk.metadata_json)
-            .where(DocumentChunk.document_id == existing_active.id, DocumentChunk.chunk_index == 0)
+            .join(Embedding, Embedding.chunk_id == DocumentChunk.id)
+            .where(
+                DocumentChunk.document_id == existing_active.id,
+                DocumentChunk.chunk_index == 0,
+                Embedding.model_name == _model_key(embedder),
+            )
             .limit(1)
         )
         if isinstance(first_chunk_meta, dict) and first_chunk_meta.get("sha256") == digest:
@@ -230,7 +246,7 @@ async def ingest_document(
         db.add(
             Embedding(
                 chunk_id=chunk_row.id,
-                model_name=embedder.model_name[:64],
+                model_name=_model_key(embedder),
                 embedding=vec,
             )
         )
@@ -275,12 +291,12 @@ async def reindex_document(
         existing_emb = await db.scalar(select(Embedding).where(Embedding.chunk_id == chunk_row.id))
         if existing_emb is not None:
             existing_emb.embedding = vec
-            existing_emb.model_name = embedder.model_name[:64]
+            existing_emb.model_name = _model_key(embedder)
         else:
             db.add(
                 Embedding(
                     chunk_id=chunk_row.id,
-                    model_name=embedder.model_name[:64],
+                    model_name=_model_key(embedder),
                     embedding=vec,
                 )
             )
@@ -339,7 +355,7 @@ async def retrieve_chunks(
         )
         .join(Document, Document.id == DocumentChunk.document_id)
         .join(Embedding, Embedding.chunk_id == DocumentChunk.id)
-        .where(Document.is_active.is_(True))
+        .where(Document.is_active.is_(True), Embedding.model_name == _model_key(embedder))
     )
     if doc_type:
         stmt = stmt.where(Document.doc_type == doc_type.strip().lower())
