@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
-from app.models import Order, OrderItem, Refund
+from app.models import Order, OrderItem, Product, Refund
 from app.rag.service import build_embedding_provider, format_citations, retrieve_chunks
 from app.services.policy import add_business_days, return_check
 
@@ -34,9 +34,7 @@ async def tool_track_order(
         "estimated_delivery_at": (
             order.estimated_delivery_at.isoformat() if order.estimated_delivery_at else None
         ),
-        "actual_delivery_at": (
-            order.actual_delivery_at.isoformat() if order.actual_delivery_at else None
-        ),
+        "actual_delivery_at": (order.delivered_at.isoformat() if order.delivered_at else None),
         "total_amount": str(order.total_amount),
         "item_count": len(items),
     }
@@ -82,19 +80,25 @@ async def tool_check_return_eligibility(
     if order is None:
         return {"found": False, "order_number": order_number}
 
-    items = (await db.scalars(select(OrderItem).where(OrderItem.order_id == order.id))).all()
-    if not items:
+    rows = (
+        await db.execute(
+            select(OrderItem, Product)
+            .join(Product, Product.id == OrderItem.product_id)
+            .where(OrderItem.order_id == order.id)
+        )
+    ).all()
+    if not rows:
         return {"found": True, "order_number": order_number, "items": []}
 
     now = datetime.now(UTC)
     evaluations = []
     any_human_review = False
-    for item in items:
+    for item, product in rows:
         res = return_check(
-            order.status,
-            order.actual_delivery_at,
             item.category_snapshot,
-            item.is_returnable_snapshot,
+            product.is_returnable,
+            order.status,
+            order.delivered_at,
             is_damaged,
             now=now,
         )
@@ -102,7 +106,7 @@ async def tool_check_return_eligibility(
             any_human_review = True
         evaluations.append(
             {
-                "product_name": item.product_name_snapshot,
+                "product_name": product.name,
                 "category": item.category_snapshot,
                 "eligible": res["eligible"],
                 "window_days": res["window_days"],

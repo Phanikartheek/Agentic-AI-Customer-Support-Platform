@@ -107,7 +107,7 @@ def test_conversation_routes_require_authentication() -> None:
         assert (
             client.post(
                 f"/api/v1/messages/{uuid.uuid4()}/feedback",
-                json={"rating": 5},
+                json={"rating": 1},
             ).status_code
             == 401
         )

@@ -50,7 +50,7 @@ class Settings(BaseSettings):
     rag_chunk_size_tokens: int = Field(default=300, ge=50, le=1000)
     rag_chunk_overlap_tokens: int = Field(default=50, ge=0, le=300)
     rag_top_k: int = Field(default=5, ge=1, le=20)
-    rag_min_relevance_score: float = Field(default=0.25, ge=0.0, le=1.0)
+    rag_min_relevance_score: float = Field(default=0.15, ge=0.0, le=1.0)
     openrouter_api_key: SecretStr | None = Field(default=None)
     openrouter_model_id: str = Field(default="openrouter/free", min_length=1, max_length=128)
     openrouter_timeout_seconds: float = Field(default=6.0, gt=0.0, le=60.0)

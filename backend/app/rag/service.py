@@ -78,8 +78,49 @@ def build_embedding_provider(settings: Settings) -> EmbeddingProvider:
     return DeterministicHashEmbeddingProvider(dimensions=settings.rag_embedding_dimensions)
 
 
+_STOP_WORDS = {
+    "a",
+    "an",
+    "the",
+    "is",
+    "are",
+    "was",
+    "were",
+    "what",
+    "when",
+    "where",
+    "who",
+    "how",
+    "why",
+    "can",
+    "could",
+    "do",
+    "does",
+    "did",
+    "for",
+    "of",
+    "on",
+    "in",
+    "to",
+    "with",
+    "my",
+    "your",
+    "our",
+    "this",
+    "that",
+    "it",
+    "be",
+    "have",
+    "has",
+}
+
+
 def _lexical_overlap(query: str, text: str) -> float:
-    q_terms = {t.strip(".,?!:;()[]\"'").lower() for t in query.split() if len(t.strip()) > 1}
+    q_terms = {
+        t.strip(".,?!:;()[]\"'").lower()
+        for t in query.split()
+        if len(t.strip()) > 1 and t.strip(".,?!:;()[]\"'").lower() not in _STOP_WORDS
+    }
     if not q_terms:
         return 0.0
     t_terms = {t.strip(".,?!:;()[]\"'").lower() for t in text.split() if len(t.strip()) > 1}

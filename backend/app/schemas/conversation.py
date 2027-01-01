@@ -2,7 +2,7 @@
 
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -60,7 +60,7 @@ class ChatTurnResponse(BaseModel):
 class FeedbackCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    rating: int = Field(ge=1, le=5)
+    rating: Literal[-1, 1]
     comment: str | None = Field(default=None, max_length=1000)
 
 

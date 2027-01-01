@@ -319,20 +319,23 @@ export function CustomerDashboard() {
                       </div>
                     )}
                     {m.sender_type === "assistant" && (
-                      <div className="mt-2 flex items-center gap-1 text-xs text-slate-500">
+                      <div className="mt-2 flex items-center gap-1.5 text-xs text-slate-500">
                         <span>Helpful?</span>
-                        {[1, 2, 3, 4, 5].map((star) => (
+                        {[
+                          { val: 1, label: "Yes (+1)" },
+                          { val: -1, label: "No (-1)" },
+                        ].map((opt) => (
                           <button
-                            key={star}
+                            key={opt.val}
                             type="button"
-                            onClick={() => rateMessage(m.id, star)}
-                            className={`rounded px-1.5 py-0.5 ${
-                              ratedMessages[m.id] === star
+                            onClick={() => rateMessage(m.id, opt.val)}
+                            className={`rounded px-2 py-0.5 ${
+                              ratedMessages[m.id] === opt.val
                                 ? "bg-indigo-100 font-semibold text-indigo-700"
                                 : "hover:bg-slate-100"
                             }`}
                           >
-                            {star}★
+                            {opt.label}
                           </button>
                         ))}
                       </div>

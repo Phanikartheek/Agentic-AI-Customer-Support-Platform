@@ -95,7 +95,8 @@
 - [x] **Module 8:** React 19 + TypeScript + Tailwind frontend (`3/3` Vitest passing, `vite build` passing)
 - [x] **Module 9:** Prometheus `/metrics`, Admin analytics & AI logs (`admin.py`, `monitoring/`)
 - [x] **Modules 10–13:** Dockerfiles, `compose.full.yaml`, `.github/workflows/ci.yml`, 10-user load test (`50/50` requests, `0%` errors, `5.04 RPS`), and consolidated documentation (`MASTER_PROJECT_GUIDE.md`, `AI_ASSISTED_AUDIT_AND_ROADMAP.md`, `ZERO_TO_HERO_LEARNING_AND_INTERVIEWS.md`)
-- [ ] **Host Runtime Gate:** Start Docker Desktop (`docker-desktop` WSL2) and run `docker compose -f compose.full.yaml up -d --build` + full DB-backed `pytest` suite (`98+` tests)
+- [x] **Modules 5–7 PostgreSQL Integration:** Verified end-to-end RAG chat, multi-turn order/return/refund tools, `Feedback (-1, 1)` constraint alignment, cross-customer `404` isolation, duplicate-safe ticket escalation, and agent resolution against live PostgreSQL (`113/113` `pytest` passing, `30/30` live smoke checks passing).
+- [ ] **Host Runtime Gate:** Run `docker compose -f compose.full.yaml up -d --build` and Playwright E2E against the full containerized stack
 
 ---
 
