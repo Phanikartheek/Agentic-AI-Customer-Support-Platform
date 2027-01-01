@@ -116,6 +116,9 @@ export function CustomerDashboard() {
       setMessages((prev) => [...prev, turn.user_message, turn.assistant_message]);
       setChatInput("");
       if (turn.escalated) {
+        setConversations((prev) =>
+          prev.map((c) => (c.id === convId ? { ...c, status: "escalated" } : c)),
+        );
         apiRequest<{ items: TicketSummary[] }>("/api/v1/tickets?page_size=20")
           .then((d) => setTickets(d.items))
           .catch(() => {});
