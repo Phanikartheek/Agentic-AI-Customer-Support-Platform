@@ -6,6 +6,7 @@ from collections.abc import AsyncGenerator
 from decimal import Decimal
 from typing import Annotated
 
+import pytest
 import pytest_asyncio
 from fastapi import Depends
 from fastapi.testclient import TestClient
@@ -34,6 +35,8 @@ from app.models.conversation import Conversation, Feedback, Message, Ticket, Tic
 from app.models.user import Role, User
 from app.services.authorization_service import OwnedResourceType, ensure_reference_roles
 from tests.test_database import _get_admin_db_url, _run_alembic, disposable_database
+
+pytestmark = pytest.mark.postgres
 
 
 def _build_rbac_test_app(settings: Settings):

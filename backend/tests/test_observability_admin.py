@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 from app.core.config import Settings
@@ -38,6 +39,7 @@ def test_admin_endpoints_require_authentication() -> None:
         assert client.get("/api/v1/admin/ai-logs").status_code == 401
 
 
+@pytest.mark.postgres
 def test_admin_analytics_empty_db_seeded_counts_rbac_and_metrics_postgres() -> None:
     async def _run() -> None:
         async with disposable_database(_get_admin_db_url()) as (_, db_url):

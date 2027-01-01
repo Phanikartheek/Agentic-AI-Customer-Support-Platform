@@ -406,6 +406,7 @@ def test_verify_llm_gateway_fails_on_bad_or_missing_cases() -> None:
     assert summary_blocked["status"] == "LIVE TEST BLOCKED"
 
 
+@pytest.mark.postgres
 def test_outbound_sanitization_and_postgres_ai_execution_log() -> None:
     """Verify outbound payloads are redacted and AIExecutionLog persists to PostgreSQL."""
     outbound_texts: list[str] = []

@@ -28,6 +28,8 @@ from app.seeding.users import (
 from app.services.authorization_service import ensure_reference_roles
 from tests.test_database import _get_admin_db_url, _run_alembic, disposable_database
 
+pytestmark = pytest.mark.postgres
+
 
 def _make_seed_config(profile: SeedProfile = SeedProfile.SMALL, seed: int = 42) -> SeedConfig:
     return SeedConfig(

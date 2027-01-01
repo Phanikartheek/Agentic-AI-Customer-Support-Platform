@@ -42,6 +42,8 @@ from app.models import (
     User,
 )
 
+pytestmark = pytest.mark.postgres
+
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 _DISPOSABLE_DB_PATTERN = re.compile(r"^supportiq_tmp_test_[0-9a-f]{12}$")
 _PROTECTED_DB_NAMES = frozenset(

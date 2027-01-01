@@ -29,6 +29,8 @@ from app.models.user import Role, User
 from app.services.auth_service import _is_duplicate_email_error
 from tests.test_database import _get_admin_db_url, _run_alembic, disposable_database
 
+pytestmark = pytest.mark.postgres
+
 
 @pytest_asyncio.fixture(scope="module")
 async def auth_app_env() -> AsyncGenerator[tuple[Settings, str]]:

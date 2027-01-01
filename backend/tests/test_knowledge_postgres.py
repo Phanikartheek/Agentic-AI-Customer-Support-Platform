@@ -1,9 +1,12 @@
 """Local PostgreSQL integration coverage for knowledge workflows. No external AI requests."""
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.main import create_app
 from tests.test_rbac import rbac_fixture as rbac_fixture
+
+pytestmark = pytest.mark.postgres
 
 DOCS = "/api/v1/knowledge/documents"
 SEARCH = "/api/v1/knowledge/search"

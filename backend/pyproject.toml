@@ -3,6 +3,9 @@ testpaths = ["tests"]
 pythonpath = ["."]
 asyncio_default_fixture_loop_scope = "module"
 asyncio_default_test_loop_scope = "module"
+markers = [
+    "postgres: PostgreSQL integration tests requiring a live PostgreSQL + pgvector database",
+]
 
 [tool.ruff]
 target-version = "py313"

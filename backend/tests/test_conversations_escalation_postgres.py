@@ -5,12 +5,15 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from uuid import uuid4
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.db.session import create_db_engine, create_session_factory
 from app.main import create_app
 from app.models import Order, OrderItem, Product, Refund
 from tests.test_rbac import rbac_fixture as rbac_fixture
+
+pytestmark = pytest.mark.postgres
 
 
 def test_end_to_end_agent_memory_and_escalation_postgres(rbac_fixture) -> None:
