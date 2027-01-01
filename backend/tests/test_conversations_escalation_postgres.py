@@ -335,3 +335,95 @@ def test_general_policy_vs_order_context_routing_postgres(rbac_fixture) -> None:
         assert "do not have enough verified information" in (
             r_missing.json()["assistant_message"]["content"].lower()
         )
+
+
+def test_feedback_persistence_duplicate_ownership_and_analytics_postgres(rbac_fixture) -> None:
+    """Verify +1/-1 feedback persistence, 409 duplicate guard, 404 ownership, and analytics."""
+    settings = rbac_fixture["settings"].model_copy(
+        update={"llm_enabled": False, "rag_min_relevance_score": 0.15}
+    )
+    tok = rbac_fixture["tokens"]
+    cust_a = {"Authorization": f"Bearer {tok['cust_a']}"}
+    cust_b = {"Authorization": f"Bearer {tok['cust_b']}"}
+    admin = {"Authorization": f"Bearer {tok['admin']}"}
+
+    app = create_app(settings=settings)
+    with TestClient(app) as client:
+        before = client.get("/api/v1/admin/analytics", headers=admin).json()
+
+        conv_id = client.post("/api/v1/conversations", headers=cust_a).json()["id"]
+        t1 = client.post(
+            f"/api/v1/conversations/{conv_id}/messages",
+            json={"content": "What is your return policy?"},
+            headers=cust_a,
+        ).json()
+        t2 = client.post(
+            f"/api/v1/conversations/{conv_id}/messages",
+            json={"content": "Where is my order ORD-PG-001?"},
+            headers=cust_a,
+        ).json()
+
+        user_msg_id = t1["user_message"]["id"]
+        asst_1_id = t1["assistant_message"]["id"]
+        asst_2_id = t2["assistant_message"]["id"]
+
+        # Customer message cannot be rated
+        assert (
+            client.post(
+                f"/api/v1/messages/{user_msg_id}/feedback",
+                json={"rating": 1},
+                headers=cust_a,
+            ).status_code
+            == 400
+        )
+
+        # Cross-customer ownership rejected (404)
+        assert (
+            client.post(
+                f"/api/v1/messages/{asst_1_id}/feedback",
+                json={"rating": 1},
+                headers=cust_b,
+            ).status_code
+            == 404
+        )
+
+        # Valid +1 and -1 submissions succeed (201)
+        assert (
+            client.post(
+                f"/api/v1/messages/{asst_1_id}/feedback",
+                json={"rating": 1},
+                headers=cust_a,
+            ).status_code
+            == 201
+        )
+        assert (
+            client.post(
+                f"/api/v1/messages/{asst_2_id}/feedback",
+                json={"rating": -1},
+                headers=cust_a,
+            ).status_code
+            == 201
+        )
+
+        # Duplicate feedback rejected with 409 Conflict
+        assert (
+            client.post(
+                f"/api/v1/messages/{asst_1_id}/feedback",
+                json={"rating": -1},
+                headers=cust_a,
+            ).status_code
+            == 409
+        )
+
+        # Conversation detail persists feedback_rating across reload/re-login
+        detail = client.get(f"/api/v1/conversations/{conv_id}", headers=cust_a)
+        assert detail.status_code == 200
+        by_id = {m["id"]: m["feedback_rating"] for m in detail.json()["messages"]}
+        assert by_id[asst_1_id] == 1
+        assert by_id[asst_2_id] == -1
+        assert by_id[user_msg_id] is None
+
+        # Admin analytics reflects the two new feedback records
+        after = client.get("/api/v1/admin/analytics", headers=admin).json()
+        assert after["feedback_count"] == before["feedback_count"] + 2
+        assert after["avg_feedback_rating"] is not None

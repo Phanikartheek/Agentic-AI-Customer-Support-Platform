@@ -38,6 +38,7 @@ export interface ChatMessage {
   sender_type: string;
   content: string;
   citations?: Citation[] | null;
+  feedback_rating?: number | null;
   created_at: string;
 }
 

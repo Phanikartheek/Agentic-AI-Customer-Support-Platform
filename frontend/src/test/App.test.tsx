@@ -179,4 +179,111 @@ describe("SupportIQ Frontend", () => {
     fireEvent.click(screen.getByRole("button", { name: /^View$/i }));
     await waitFor(() => expect(screen.getByText("We are investigating.")).toBeInTheDocument());
   });
+
+  it("submits feedback once, shows confirmation, disables buttons, and restores persisted rating", async () => {
+    localStorage.setItem("supportiq_token", "cust-token");
+    let feedbackPostCount = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/auth/me")) {
+        return new Response(
+          JSON.stringify({
+            id: "cust-1",
+            email: "maya@shopease.synthetic",
+            full_name: "Maya",
+            role: "customer",
+            is_active: true,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/api/v1/conversations")) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                id: "conv-1",
+                status: "active",
+                started_at: "2026-12-22T00:00:00Z",
+                last_message_at: "2026-12-22T00:00:00Z",
+                expires_at: "2027-01-21T00:00:00Z",
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/api/v1/conversations/conv-1")) {
+        return new Response(
+          JSON.stringify({
+            id: "conv-1",
+            status: "active",
+            started_at: "2026-12-22T00:00:00Z",
+            last_message_at: "2026-12-22T00:00:00Z",
+            messages: [
+              {
+                id: "msg-unrated",
+                conversation_id: "conv-1",
+                sender_type: "assistant",
+                content: "Default return window is 14 days.",
+                feedback_rating: null,
+                created_at: "2026-12-22T00:00:00Z",
+              },
+              {
+                id: "msg-persisted",
+                conversation_id: "conv-1",
+                sender_type: "assistant",
+                content: "Electronics return window is 7 days.",
+                feedback_rating: -1,
+                created_at: "2026-12-22T00:01:00Z",
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/api/v1/messages/msg-unrated/feedback") && init?.method === "POST") {
+        feedbackPostCount += 1;
+        return new Response(
+          JSON.stringify({
+            id: "fb-1",
+            message_id: "msg-unrated",
+            rating: 1,
+            comment: null,
+            created_at: "2026-12-22T00:02:00Z",
+          }),
+          { status: 201 },
+        );
+      }
+      if (url.includes("/api/v1/orders") || url.includes("/api/v1/tickets")) {
+        return new Response(JSON.stringify({ items: [] }), { status: 200 });
+      }
+      return new Response("{}", { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderAt("/customer");
+
+    // Pre-existing persisted -1 rating renders locked and confirmed on load
+    await waitFor(() =>
+      expect(screen.getByText("Feedback saved (Not helpful)")).toBeInTheDocument(),
+    );
+    const yesButtons = screen.getAllByRole("button", { name: "Yes (+1)" });
+    const noButtons = screen.getAllByRole("button", { name: "No (-1)" });
+    expect(yesButtons[1]).toBeDisabled();
+    expect(noButtons[1]).toBeDisabled();
+    expect(noButtons[1]).toHaveAttribute("aria-pressed", "true");
+
+    // Submit +1 on the unrated message
+    fireEvent.click(yesButtons[0]);
+    await waitFor(() => expect(screen.getByText("Feedback saved (Helpful)")).toBeInTheDocument());
+    expect(yesButtons[0]).toBeDisabled();
+    expect(noButtons[0]).toBeDisabled();
+    expect(yesButtons[0]).toHaveAttribute("aria-pressed", "true");
+    expect(feedbackPostCount).toBe(1);
+
+    // Clicking again does not trigger a duplicate POST
+    fireEvent.click(yesButtons[0]);
+    expect(feedbackPostCount).toBe(1);
+  });
 });

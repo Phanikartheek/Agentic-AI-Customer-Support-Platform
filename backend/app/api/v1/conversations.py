@@ -101,9 +101,10 @@ async def get_conversation_detail(
     )
     if conv is None:
         raise HTTPException(status_code=404, detail="Conversation not found.")
-    msgs = (
-        await db.scalars(
-            select(Message)
+    rows = (
+        await db.execute(
+            select(Message, Feedback.rating)
+            .outerjoin(Feedback, Feedback.message_id == Message.id)
             .where(Message.conversation_id == conv.id)
             .order_by(Message.created_at.asc())
         )
@@ -120,9 +121,10 @@ async def get_conversation_detail(
                 sender_type=m.sender_type,
                 content=m.content,
                 citations=m.citations_json,
+                feedback_rating=rating,
                 created_at=m.created_at,
             )
-            for m in msgs
+            for m, rating in rows
         ],
     )
 
@@ -263,6 +265,10 @@ async def submit_message_feedback(
     if row is None:
         raise HTTPException(status_code=404, detail="Message not found.")
     msg, _conv = row
+    if msg.sender_type != "assistant":
+        raise HTTPException(
+            status_code=400, detail="Feedback can only be submitted for assistant messages."
+        )
     existing = await db.scalar(select(Feedback).where(Feedback.message_id == msg.id))
     if existing is not None:
         raise HTTPException(status_code=409, detail="Feedback already submitted for this message.")
@@ -274,7 +280,7 @@ async def submit_message_feedback(
         comment=payload.comment.strip() if payload.comment else None,
     )
     db.add(fb)
-    await db.flush()
+    await db.commit()
     return FeedbackResponse(
         id=fb.id,
         message_id=fb.message_id,

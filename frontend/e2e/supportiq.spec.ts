@@ -90,6 +90,7 @@ test.describe("SupportIQ Full-Stack E2E Verification", () => {
 
     // Chat tab: RAG policy question + citation/feedback + multi-turn + refresh persistence
     await page.getByRole("button", { name: "AI Assistant" }).click();
+    await page.getByRole("button", { name: "+ New Conversation" }).click();
     const chatInput = page.locator('input[placeholder="Type your message..."]');
 
     await chatInput.fill("What is the return window for electronics?");
@@ -97,8 +98,11 @@ test.describe("SupportIQ Full-Stack E2E Verification", () => {
     await expect(page.getByRole("button", { name: "Yes (+1)" }).first()).toBeVisible({
       timeout: 20_000,
     });
-    // Record positive feedback (+1)
-    await page.getByRole("button", { name: "Yes (+1)" }).first().click();
+    // Record positive feedback (+1) and verify confirmation + disabled state
+    const firstYes = page.getByRole("button", { name: "Yes (+1)" }).first();
+    await firstYes.click();
+    await expect(page.getByText("Feedback saved (Helpful)")).toBeVisible();
+    await expect(firstYes).toBeDisabled();
 
     // Multi-turn follow-up on ORD-DEMO-001
     await chatInput.fill("Where is my order ORD-DEMO-001?");
@@ -106,13 +110,19 @@ test.describe("SupportIQ Full-Stack E2E Verification", () => {
     await expect(page.getByRole("button", { name: "No (-1)" }).nth(1)).toBeVisible({
       timeout: 20_000,
     });
-    // Record negative feedback (-1) on second response
-    await page.getByRole("button", { name: "No (-1)" }).nth(1).click();
+    // Record negative feedback (-1) on second response and verify confirmation + disabled state
+    const secondNo = page.getByRole("button", { name: "No (-1)" }).nth(1);
+    await secondNo.click();
+    await expect(page.getByText("Feedback saved (Not helpful)")).toBeVisible();
+    await expect(secondNo).toBeDisabled();
 
-    // Refresh page and verify conversation persists
+    // Refresh page and verify conversation AND feedback states persist
     await page.reload();
     await expect(page).toHaveURL(/\/customer$/);
     await expect(page.getByText("What is the return window for electronics?")).toBeVisible();
+    await expect(page.getByText("Feedback saved (Helpful)")).toBeVisible();
+    await expect(page.getByText("Feedback saved (Not helpful)")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Yes (+1)" }).first()).toBeDisabled();
 
     // Human escalation & ticket creation
     await chatInput.fill("My product arrived damaged, please connect me to a human agent.");
@@ -120,7 +130,7 @@ test.describe("SupportIQ Full-Stack E2E Verification", () => {
     await expect(page.getByText(/ticket|escalat|human/i).last()).toBeVisible({ timeout: 20_000 });
 
     await page.getByRole("button", { name: "Tickets" }).click();
-    const ticketItems = page.locator("li").filter({ hasText: /TKT-/ });
+    const ticketItems = page.locator("li").filter({ hasText: /TKT-/ }).filter({ hasText: /open/i });
     await expect(ticketItems.first()).toBeVisible();
     const firstTicketText = await ticketItems.first().innerText();
     const createdTicketNumber = firstTicketText.match(/TKT-[A-Z0-9-]+/)?.[0] || "";

@@ -28,6 +28,8 @@ export function CustomerDashboard() {
   const [sending, setSending] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
   const [ratedMessages, setRatedMessages] = useState<Record<string, number>>({});
+  const [submittingFeedback, setSubmittingFeedback] = useState<Record<string, boolean>>({});
+  const [feedbackError, setFeedbackError] = useState<Record<string, string>>({});
 
   const [orders, setOrders] = useState<OrderSummary[]>([]);
   const [selectedOrder, setSelectedOrder] = useState<OrderDetail | null>(null);
@@ -63,7 +65,16 @@ export function CustomerDashboard() {
   useEffect(() => {
     if (!activeConvId) return;
     apiRequest<{ messages: ChatMessage[] }>(`/api/v1/conversations/${activeConvId}`)
-      .then((d) => setMessages(d.messages))
+      .then((d) => {
+        setMessages(d.messages);
+        const persistedRatings: Record<string, number> = {};
+        for (const m of d.messages) {
+          if (m.feedback_rating === 1 || m.feedback_rating === -1) {
+            persistedRatings[m.id] = m.feedback_rating;
+          }
+        }
+        setRatedMessages((prev) => ({ ...prev, ...persistedRatings }));
+      })
       .catch(() => {});
   }, [activeConvId]);
 
@@ -117,11 +128,27 @@ export function CustomerDashboard() {
   }
 
   async function rateMessage(msgId: string, rating: number) {
-    await apiRequest(`/api/v1/messages/${msgId}/feedback`, {
-      method: "POST",
-      body: JSON.stringify({ rating }),
+    if (submittingFeedback[msgId] || ratedMessages[msgId] !== undefined) return;
+    setFeedbackError((prev) => {
+      const next = { ...prev };
+      delete next[msgId];
+      return next;
     });
-    setRatedMessages((prev) => ({ ...prev, [msgId]: rating }));
+    setSubmittingFeedback((prev) => ({ ...prev, [msgId]: true }));
+    try {
+      await apiRequest(`/api/v1/messages/${msgId}/feedback`, {
+        method: "POST",
+        body: JSON.stringify({ rating }),
+      });
+      setRatedMessages((prev) => ({ ...prev, [msgId]: rating }));
+    } catch (err) {
+      setFeedbackError((prev) => ({
+        ...prev,
+        [msgId]: err instanceof Error ? err.message : "Failed to submit feedback.",
+      }));
+    } finally {
+      setSubmittingFeedback((prev) => ({ ...prev, [msgId]: false }));
+    }
   }
 
   async function inspectOrder(orderNumber: string) {
@@ -257,28 +284,50 @@ export function CustomerDashboard() {
                         {m.citations.map((c) => `${c.title} (v${c.version})`).join(", ")}
                       </div>
                     )}
-                    {m.sender_type === "assistant" && (
-                      <div className="mt-2 flex items-center gap-1.5 text-xs text-slate-500">
-                        <span>Helpful?</span>
-                        {[
-                          { val: 1, label: "Yes (+1)" },
-                          { val: -1, label: "No (-1)" },
-                        ].map((opt) => (
-                          <button
-                            key={opt.val}
-                            type="button"
-                            onClick={() => rateMessage(m.id, opt.val)}
-                            className={`rounded px-2 py-0.5 ${
-                              ratedMessages[m.id] === opt.val
-                                ? "bg-indigo-100 font-semibold text-indigo-700"
-                                : "hover:bg-slate-100"
-                            }`}
-                          >
-                            {opt.label}
-                          </button>
-                        ))}
-                      </div>
-                    )}
+                    {m.sender_type === "assistant" && (() => {
+                      const currentRating = ratedMessages[m.id] ?? m.feedback_rating ?? undefined;
+                      const isSubmitting = Boolean(submittingFeedback[m.id]);
+                      const isLocked = isSubmitting || currentRating !== undefined;
+                      return (
+                        <div className="mt-2 space-y-1">
+                          <div className="flex items-center gap-1.5 text-xs text-slate-500">
+                            <span>Helpful?</span>
+                            {[
+                              { val: 1, label: "Yes (+1)" },
+                              { val: -1, label: "No (-1)" },
+                            ].map((opt) => (
+                              <button
+                                key={opt.val}
+                                type="button"
+                                disabled={isLocked}
+                                aria-pressed={currentRating === opt.val}
+                                onClick={() => rateMessage(m.id, opt.val)}
+                                className={`rounded px-2 py-0.5 disabled:cursor-not-allowed ${
+                                  currentRating === opt.val
+                                    ? "bg-indigo-100 font-semibold text-indigo-700"
+                                    : "hover:bg-slate-100 disabled:opacity-50"
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                            {isSubmitting && (
+                              <span className="text-[11px] text-slate-400">Saving...</span>
+                            )}
+                            {currentRating !== undefined && !isSubmitting && (
+                              <span className="text-[11px] font-medium text-emerald-700">
+                                Feedback saved ({currentRating === 1 ? "Helpful" : "Not helpful"})
+                              </span>
+                            )}
+                          </div>
+                          {feedbackError[m.id] && (
+                            <div className="text-[11px] text-red-600" role="alert">
+                              {feedbackError[m.id]}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                 ))
               )}
