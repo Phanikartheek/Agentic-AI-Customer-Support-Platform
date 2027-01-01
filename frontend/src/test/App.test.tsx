@@ -286,4 +286,151 @@ describe("SupportIQ Frontend", () => {
     fireEvent.click(yesButtons[0]);
     expect(feedbackPostCount).toBe(1);
   });
+
+  it("renders resolved customer ticket empty state without reply box and formats agent structured summary", async () => {
+    localStorage.setItem("supportiq_token", "cust-token");
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/auth/me")) {
+        return new Response(
+          JSON.stringify({
+            id: "u-1",
+            email: "maya.demo@supportiq.example",
+            full_name: "Maya",
+            role: "customer",
+            is_active: true,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/api/v1/conversations")) {
+        return new Response(JSON.stringify({ items: [] }), { status: 200 });
+      }
+      if (url.includes("/api/v1/orders")) {
+        return new Response(JSON.stringify({ items: [] }), { status: 200 });
+      }
+      if (url.includes("/api/v1/tickets?")) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                ticket_id: "tkt-res-1",
+                ticket_number: "TKT-RES-001",
+                category: "complaints",
+                status: "resolved",
+                priority: "normal",
+                created_at: "2026-12-22T00:00:00Z",
+                resolved_at: "2026-12-23T00:00:00Z",
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/api/v1/tickets/tkt-res-1")) {
+        return new Response(
+          JSON.stringify({
+            ticket_id: "tkt-res-1",
+            ticket_number: "TKT-RES-001",
+            category: "complaints",
+            status: "resolved",
+            priority: "normal",
+            created_at: "2026-12-22T00:00:00Z",
+            resolved_at: "2026-12-23T00:00:00Z",
+            replies: [],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("{}", { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderAt("/customer");
+    await waitFor(() => expect(screen.getByText("tickets")).toBeInTheDocument());
+    fireEvent.click(screen.getByText("tickets"));
+    await waitFor(() => expect(screen.getByText("TKT-RES-001")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: /^View$/i }));
+    await waitFor(() =>
+      expect(screen.getByText("No replies yet. A support agent will respond here.")).toBeInTheDocument(),
+    );
+    expect(screen.getByRole("button", { name: /^Viewing$/i })).toBeInTheDocument();
+    expect(screen.getByText("This ticket is resolved and closed to new replies.")).toBeInTheDocument();
+    expect(screen.queryByPlaceholderText("Reply to support team...")).not.toBeInTheDocument();
+
+    // Verify AgentDashboard renders structured summary headings and staff-only warning
+    localStorage.setItem("supportiq_token", "agent-token");
+    const agentFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/auth/me")) {
+        return new Response(
+          JSON.stringify({
+            id: "a-1",
+            email: "priya.agent@supportiq.example",
+            full_name: "Priya",
+            role: "agent",
+            is_active: true,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/api/v1/tickets?")) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                ticket_id: "tkt-ag-1",
+                ticket_number: "TKT-AG-001",
+                category: "complaints",
+                status: "open",
+                priority: "high",
+                created_at: "2026-12-22T00:00:00Z",
+                resolved_at: null,
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/api/v1/tickets/tkt-ag-1")) {
+        return new Response(
+          JSON.stringify({
+            ticket_id: "tkt-ag-1",
+            ticket_number: "TKT-AG-001",
+            category: "complaints",
+            status: "open",
+            priority: "high",
+            created_at: "2026-12-22T00:00:00Z",
+            resolved_at: null,
+            ai_summary: [
+              "[AI-Generated Summary — Verify Transcript]",
+              "Customer Issue (Claimed): Headphones arrived cracked.",
+              "Verified References: ORD-DEMO-002",
+              "Verified Findings: Order ORD-DEMO-002 confirmed delivered.",
+              "Escalation Reason: Damaged product report.",
+              "Actions Taken: Escalated conversation to human support; ticket created.",
+              "Recommended Next Action: Verify photo and arrange replacement.",
+            ].join("\n"),
+            replies: [],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("{}", { status: 404 });
+    });
+    vi.stubGlobal("fetch", agentFetch);
+
+    renderAt("/agent");
+    await waitFor(() => expect(screen.getByText("TKT-AG-001")).toBeInTheDocument());
+    fireEvent.click(screen.getByText("TKT-AG-001"));
+    await waitFor(() =>
+      expect(screen.getByText("Internal Escalation Summary (Staff Only)")).toBeInTheDocument(),
+    );
+    expect(
+      screen.getByText("AI-Generated Summary — Verify Against Transcript"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Customer Issue (Claimed)")).toBeInTheDocument();
+    expect(screen.getByText("Headphones arrived cracked.")).toBeInTheDocument();
+    expect(screen.getByText("Recommended Next Action")).toBeInTheDocument();
+  });
 });

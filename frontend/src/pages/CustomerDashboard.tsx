@@ -492,23 +492,35 @@ export function CustomerDashboard() {
               <p className="text-sm text-slate-500">No support tickets found.</p>
             ) : (
               <ul className="divide-y divide-slate-100">
-                {tickets.map((t) => (
-                  <li key={t.ticket_id} className="flex items-center justify-between py-2.5">
-                    <div>
-                      <div className="text-sm font-medium">{t.ticket_number}</div>
-                      <div className="text-xs text-slate-500">
-                        {t.status} · {t.priority} · {t.category}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => openTicket(t.ticket_id)}
-                      className="rounded border border-slate-300 px-2.5 py-1 text-xs hover:bg-slate-100"
+                {tickets.map((t) => {
+                  const isSelected = selectedTicket?.ticket_id === t.ticket_id;
+                  return (
+                    <li
+                      key={t.ticket_id}
+                      className={`flex items-center justify-between py-2.5 ${
+                        isSelected ? "border-l-4 border-indigo-600 bg-indigo-50/70 px-2" : ""
+                      }`}
                     >
-                      View
-                    </button>
-                  </li>
-                ))}
+                      <div>
+                        <div className="text-sm font-medium">{t.ticket_number}</div>
+                        <div className="text-xs text-slate-500">
+                          {t.status} · {t.priority} · {t.category}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => openTicket(t.ticket_id)}
+                        className={`rounded border px-2.5 py-1 text-xs ${
+                          isSelected
+                            ? "border-indigo-600 bg-indigo-600 text-white"
+                            : "border-slate-300 hover:bg-slate-100"
+                        }`}
+                      >
+                        {isSelected ? "Viewing" : "View"}
+                      </button>
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </div>
@@ -518,20 +530,41 @@ export function CustomerDashboard() {
               <p className="text-sm text-slate-500">Select a ticket to view updates.</p>
             ) : (
               <div className="space-y-3 text-sm">
-                <div className="rounded border border-slate-200 bg-slate-50 p-2.5 text-xs text-slate-700">
-                  <span className="font-semibold">{selectedTicket.ticket_number}</span> · Status:{" "}
-                  <span className="font-medium">{selectedTicket.status}</span> · Priority:{" "}
-                  {selectedTicket.priority}
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-200 bg-slate-50 p-2.5 text-xs text-slate-700">
+                  <div>
+                    <span className="font-semibold text-slate-900">
+                      {selectedTicket.ticket_number}
+                    </span>{" "}
+                    · {selectedTicket.category} · Priority: {selectedTicket.priority}
+                    {selectedTicket.resolved_at && (
+                      <span className="ml-2 text-emerald-700">
+                        · Resolved {new Date(selectedTicket.resolved_at).toLocaleDateString()}
+                      </span>
+                    )}
+                  </div>
+                  <span className="rounded bg-white px-2 py-0.5 font-medium capitalize text-slate-800 ring-1 ring-slate-200">
+                    {selectedTicket.status}
+                  </span>
                 </div>
                 <div className="max-h-60 space-y-2 overflow-y-auto">
-                  {selectedTicket.replies.map((m) => (
-                    <div key={m.id} className="rounded border border-slate-200 p-2 text-xs">
-                      <span className="font-semibold uppercase">{m.sender_role}: </span>
-                      <span>{m.content}</span>
-                    </div>
-                  ))}
+                  {selectedTicket.replies.length === 0 ? (
+                    <p className="rounded border border-dashed border-slate-200 p-3 text-xs text-slate-500">
+                      No replies yet. A support agent will respond here.
+                    </p>
+                  ) : (
+                    selectedTicket.replies.map((m) => (
+                      <div key={m.id} className="rounded border border-slate-200 p-2 text-xs">
+                        <span className="font-semibold uppercase">{m.sender_role}: </span>
+                        <span>{m.content}</span>
+                      </div>
+                    ))
+                  )}
                 </div>
-                {selectedTicket.status !== "resolved" && (
+                {selectedTicket.status === "resolved" ? (
+                  <p className="text-xs text-slate-500">
+                    This ticket is resolved and closed to new replies.
+                  </p>
+                ) : (
                   <form onSubmit={sendTicketReply} className="flex gap-2">
                     <input
                       type="text"

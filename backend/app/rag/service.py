@@ -501,18 +501,30 @@ async def retrieve_chunks(
     return results, latency_ms
 
 
+def _content_similarity(a: str, b: str) -> float:
+    ta = {t for t in _clean_tokens(a) if t not in _STOP_WORDS}
+    tb = {t for t in _clean_tokens(b) if t not in _STOP_WORDS}
+    if not ta or not tb:
+        return 0.0
+    return len(ta & tb) / len(ta | tb)
+
+
 def format_citations(chunks: list[RetrievedChunk]) -> list[dict[str, Any]]:
     """Serialize deduplicated supporting chunks into traceable citation objects."""
     if not chunks:
         return []
     top_score = max(c.combined_score for c in chunks)
-    min_rel = top_score * 0.70
+    min_rel = top_score * 0.85
     seen_docs: set[uuid.UUID] = set()
+    kept_contents: list[str] = []
     citations: list[dict[str, Any]] = []
     for c in chunks:
         if c.combined_score < min_rel or c.document_id in seen_docs:
             continue
+        if any(_content_similarity(c.content, prev) >= 0.60 for prev in kept_contents):
+            continue
         seen_docs.add(c.document_id)
+        kept_contents.append(c.content)
         citations.append(
             {
                 "document_id": str(c.document_id),

@@ -223,6 +223,38 @@ def test_subject_filtering_blocks_unrelated_shared_keyword_and_deduplicates_cita
     assert len(cits) == 1
     assert cits[0]["title"] == "Gift Wrapping Policy"
 
+    # Equivalent duplicate FAQ document is deduplicated even with high score
+    doc_dup = uuid.uuid4()
+    c_equiv = RetrievedChunk(
+        chunk_id=uuid.uuid4(),
+        document_id=doc_dup,
+        title="Gift Wrapping FAQ — Demo Test",
+        doc_type="faq",
+        version=1,
+        chunk_index=0,
+        content="Gift wrapping costs ₹49 per eligible physical item at checkout.",
+        semantic_score=0.88,
+        lexical_score=0.78,
+        combined_score=0.83,
+    )
+    assert len(format_citations([c1, c_equiv])) == 1
+
+    # Genuinely distinct supporting doc >= 85% of top score IS preserved
+    doc_c = uuid.uuid4()
+    c_distinct = RetrievedChunk(
+        chunk_id=uuid.uuid4(),
+        document_id=doc_c,
+        title="Return Policy",
+        doc_type="return_policy",
+        version=1,
+        chunk_index=0,
+        content="Electronics have a 7-day return window from actual delivery.",
+        semantic_score=0.85,
+        lexical_score=0.75,
+        combined_score=0.78,
+    )
+    assert len(format_citations([c1, c_distinct])) == 2
+
 
 def test_corpus_and_offline_retrieval_evaluation() -> None:
     assert len(SHOPEASE_KNOWLEDGE_DOCUMENTS) >= 6

@@ -3,6 +3,59 @@ import { AppShell } from "../components/AppShell";
 import { apiRequest } from "../lib/api";
 import type { TicketDetail, TicketSummary } from "../lib/types";
 
+interface SummarySection {
+  label: string;
+  value: string;
+}
+
+const KNOWN_SUMMARY_HEADINGS = [
+  "Customer Issue (Claimed)",
+  "Verified References",
+  "Verified Findings",
+  "Escalation Reason",
+  "Actions Taken",
+  "Recommended Next Action",
+];
+
+function parseEscalationSummary(raw?: string): {
+  warning: string;
+  sections: SummarySection[];
+  legacySegments: string[];
+} {
+  const text = (raw ?? "").trim();
+  const warning = "AI-Generated Summary — Verify Against Transcript";
+  const cleaned = text
+    .replace(/^\[AI-Generated Summary(?:\s*[—-]\s*Verify Transcript)?\]\s*/i, "")
+    .trim();
+
+  const sections: SummarySection[] = [];
+  for (const line of cleaned.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const matched = KNOWN_SUMMARY_HEADINGS.find((h) => trimmed.startsWith(`${h}:`));
+    if (matched) {
+      sections.push({
+        label: matched,
+        value: trimmed.slice(matched.length + 1).trim() || "None",
+      });
+    } else if (sections.length > 0) {
+      sections[sections.length - 1].value += ` ${trimmed}`;
+    }
+  }
+
+  if (sections.length > 0) {
+    return { warning, sections, legacySegments: [] };
+  }
+
+  const legacySegments = cleaned
+    ? cleaned
+        .split(/\s+\|\s+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+    : ["No internal escalation summary available."];
+  return { warning, sections: [], legacySegments };
+}
+
 export function AgentDashboard() {
   const [tickets, setTickets] = useState<TicketSummary[]>([]);
   const [statusFilter, setStatusFilter] = useState<string>("all");
@@ -156,10 +209,41 @@ export function AgentDashboard() {
               </div>
 
               <div className="rounded border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-                <div className="mb-1 font-semibold uppercase tracking-wide text-amber-800">
-                  Internal Escalation Summary (Staff Only)
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b border-amber-200 pb-1.5">
+                  <span className="font-semibold uppercase tracking-wide text-amber-900">
+                    Internal Escalation Summary (Staff Only)
+                  </span>
+                  <span className="rounded bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800">
+                    {parseEscalationSummary(selected.ai_summary).warning}
+                  </span>
                 </div>
-                <div className="whitespace-pre-line">{selected.ai_summary}</div>
+                {(() => {
+                  const parsed = parseEscalationSummary(selected.ai_summary);
+                  if (parsed.sections.length > 0) {
+                    return (
+                      <div className="space-y-2">
+                        {parsed.sections.map((sec) => (
+                          <div
+                            key={sec.label}
+                            className="rounded border border-amber-200/70 bg-white/70 p-2"
+                          >
+                            <div className="font-semibold text-amber-950">{sec.label}</div>
+                            <div className="mt-0.5 text-amber-900">{sec.value}</div>
+                          </div>
+                        ))}
+                      </div>
+                    );
+                  }
+                  return (
+                    <div className="space-y-1.5">
+                      {parsed.legacySegments.map((seg, idx) => (
+                        <p key={idx} className="text-amber-900">
+                          {seg}
+                        </p>
+                      ))}
+                    </div>
+                  );
+                })()}
               </div>
 
               <div className="max-h-64 space-y-2 overflow-y-auto rounded border border-slate-100 bg-slate-50 p-3">
