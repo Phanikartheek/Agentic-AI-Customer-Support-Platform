@@ -105,6 +105,7 @@
   - **Live LLM Providers:** `verify_llm_gateway.py --live --provider gemini` (`15/15` PASS, `intent_accuracy=1.0`, `avg_latency_ms=524.13`) and `--provider openrouter` (`15/15` PASS, `intent_accuracy=1.0`, `avg_latency_ms=875.13`); ingested 6 ShopEase KB docs via `gemini-embedding-001` (`201` x 6), verified live RAG citations (`ShopEase Return Policy` v1, score `0.6949`), `AIExecutionLog` persistence, and fault-injected primary outage -> live OpenRouter fallback.
   - **CI & Test Markers:** Registered `postgres` marker in `backend/pyproject.toml` (`70` offline, `46` `postgres`) and updated `.github/workflows/ci.yml` with separate offline (`-m "not postgres"`) and `pgvector/pgvector:pg16` (`-m postgres`) jobs.
   - **Security & Load Baseline:** Upgraded `vitest@^5.1.2` + `jsdom@^31.3.0` (`npm audit` -> `0` vulnerabilities; `pip-audit -r backend/requirements.txt` -> `0` vulnerabilities); ramped load test (`2 -> 5 -> 10` concurrency) recorded `0%` errors at `2` (`93.67 RPS`, `p50=15.49ms`) & `5` (`117.32 RPS`, `p50=34.54ms`), and `4%` (`2/50` HTTP `429` rate-limited after `85` rapid requests; `0` 5xx errors) at `10` (`123.18 RPS`, `p50=75.32ms`, `p95=108.55ms`).
+- [x] **Main Branch Merge & `v1.0.0` Portfolio Release:** Merged PR #4 (`3a69f45`) into `main` preserving all 17 feature commits; verified post-merge `116/116` `pytest`, `4/4` Vitest, `tsc -b && vite build`, `1/1` Playwright E2E, `30/30` live API checks, Ruff/pip/Alembic/Docker health, and tagged `v1.0.0` (locally verified portfolio release; AWS deployment pending).
 
 ---
 
