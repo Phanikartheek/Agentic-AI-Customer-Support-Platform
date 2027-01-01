@@ -21,6 +21,7 @@ logs/
 node_modules/
 frontend/dist/
 frontend/build/
+tsconfig.tsbuildinfo
 playwright-report/
 test-results/
 
