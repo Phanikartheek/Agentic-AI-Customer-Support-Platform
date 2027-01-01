@@ -223,3 +223,28 @@ def test_synthesize_grounded_answer_fallback_and_citation_filtering() -> None:
     assert "150 characters" in fb_reply
     assert "₹49" not in fb_reply
     assert len(fb_cits) == 1
+
+
+def test_ticket_entity_extraction_heuristic_intent_and_reply_validator() -> None:
+    ent = extract_entities("Show me the details of ticket TKT-CCE82A84.")
+    assert ent.ticket_number == "TKT-CCE82A84"
+    assert ent.ticket_resolved_from_history is False
+
+    cls = _heuristic_intent("Show me the details of ticket TKT-CCE82A84.", ent)
+    assert cls.intent == "ticket_status"
+
+    cls_no_id = _heuristic_intent(
+        "What is the status of my support ticket?",
+        extract_entities("What is the status of my support ticket?"),
+    )
+    assert cls_no_id.intent == "ticket_status"
+
+    # Output validator blocks unverified TKT-* identifiers
+    blocked = validate_agent_reply(
+        "Ticket TKT-OTHER-999 is resolved.",
+        allowed_orders=set(),
+        allowed_refunds=set(),
+        allowed_tickets={"TKT-CCE82A84"},
+    )
+    assert "TKT-OTHER-999" not in blocked
+    assert "could not verify" in blocked.lower()

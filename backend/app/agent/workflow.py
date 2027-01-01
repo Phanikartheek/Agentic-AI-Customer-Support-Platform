@@ -11,6 +11,7 @@ from app.agent.entities import ExtractedEntities, extract_entities
 from app.agent.tools import (
     tool_check_refund,
     tool_check_return_eligibility,
+    tool_check_ticket,
     tool_search_knowledge,
     tool_track_order,
 )
@@ -21,6 +22,11 @@ from app.llm.service import classify_customer_message, synthesize_grounded_answe
 _MAX_STEPS = 5
 _ORDER_IN_TEXT_RE = re.compile(r"\bORD-[A-Z0-9-]{3,32}\b", re.IGNORECASE)
 _REFUND_IN_TEXT_RE = re.compile(r"\bREF-[A-Z0-9-]{3,32}\b", re.IGNORECASE)
+_TICKET_IN_TEXT_RE = re.compile(r"\bTKT-[A-Z0-9-]{3,32}\b", re.IGNORECASE)
+_TICKET_CONTEXT_RE = re.compile(
+    r"\b(it|this|that|ticket|resolved|status|update|progress|closed|replied)\b",
+    re.IGNORECASE,
+)
 _ORDER_ANAPHORA_RE = re.compile(
     r"\b(it|this|that|my order|the order|my item|the item|"
     r"my product|the product|purchase|package|shipment)\b",
@@ -78,6 +84,15 @@ def _heuristic_intent(message: str, entities: ExtractedEntities) -> Classificati
             intent="refund_status",
             human_requested=human_req,
             refund_approval_requested=refund_approve,
+            uncertain=False,
+        )
+    if (entities.ticket_number and not entities.ticket_resolved_from_history) or (
+        "ticket" in lower or "tkt-" in lower
+    ):
+        return Classification(
+            intent="ticket_status",
+            human_requested=human_req,
+            refund_approval_requested=False,
             uncertain=False,
         )
     if "return" in lower:
@@ -144,8 +159,14 @@ def _extractive_fallback_answer(
     return f"{top_excerpt} (Source: {top_cit['title']} v{top_cit['version']})", [top_cit]
 
 
-def validate_agent_reply(reply: str, *, allowed_orders: set[str], allowed_refunds: set[str]) -> str:
-    """Ensure reply never cites unverified order or refund identifiers."""
+def validate_agent_reply(
+    reply: str,
+    *,
+    allowed_orders: set[str],
+    allowed_refunds: set[str],
+    allowed_tickets: set[str] | None = None,
+) -> str:
+    """Ensure reply never cites unverified order, refund, or ticket identifiers."""
     for found_ord in _ORDER_IN_TEXT_RE.findall(reply):
         if found_ord.upper() not in allowed_orders:
             return (
@@ -157,6 +178,13 @@ def validate_agent_reply(reply: str, *, allowed_orders: set[str], allowed_refund
             return (
                 "I could not verify that refund identifier safely. "
                 "Please double-check your refund number or request a human agent."
+            )
+    valid_tickets = allowed_tickets or set()
+    for found_tkt in _TICKET_IN_TEXT_RE.findall(reply):
+        if found_tkt.upper() not in valid_tickets:
+            return (
+                "I could not verify that support ticket identifier safely. "
+                "Please double-check your ticket number or view your Tickets tab."
             )
     return reply
 
@@ -178,6 +206,7 @@ async def run_support_agent(
     executed_tools: set[str] = set()
     allowed_orders: set[str] = set()
     allowed_refunds: set[str] = set()
+    allowed_tickets: set[str] = set()
 
     # Step 1: Extract entities (current + conversation history)
     steps += 1
@@ -252,6 +281,76 @@ async def run_support_agent(
         )
 
     # Step 4: Route to authorized transactional tool or RAG knowledge base
+    is_ticket_query = (
+        classification.intent == "ticket_status"
+        or (entities.ticket_number is not None and not entities.ticket_resolved_from_history)
+        or (
+            entities.ticket_number is not None
+            and entities.ticket_resolved_from_history
+            and classification.intent == "other"
+            and bool(_TICKET_CONTEXT_RE.search(message))
+            and not bool(_GENERAL_POLICY_RE.search(message))
+        )
+    )
+    if is_ticket_query:
+        if not entities.ticket_number:
+            return AgentOutcome(
+                reply=(
+                    "Please provide your support ticket number (for example, TKT-DEMO-001) "
+                    "so I can check its status, or check the Tickets tab."
+                ),
+                intent="ticket_status",
+                steps_executed=steps,
+                llm_decision=llm_decision,
+            )
+        if "check_ticket" not in executed_tools and steps < _MAX_STEPS:
+            executed_tools.add("check_ticket")
+            steps += 1
+            data = await tool_check_ticket(
+                db, user_id=user_id, ticket_number=entities.ticket_number
+            )
+            if not data["found"]:
+                return AgentOutcome(
+                    reply=(
+                        "I could not find that support ticket under your account. "
+                        "Please verify the ticket number or check the Tickets tab."
+                    ),
+                    intent="ticket_status",
+                    tool_used="check_ticket",
+                    steps_executed=steps,
+                    llm_decision=llm_decision,
+                )
+            allowed_tickets.add(data["ticket_number"].upper())
+            latest_reply = data.get("latest_reply")
+            if latest_reply:
+                for ord_id in _ORDER_IN_TEXT_RE.findall(latest_reply["content"]):
+                    allowed_orders.add(ord_id.upper())
+                for ref_id in _REFUND_IN_TEXT_RE.findall(latest_reply["content"]):
+                    allowed_refunds.add(ref_id.upper())
+            resolved_part = (
+                f" Resolved on {data['resolved_at'][:10]}." if data["resolved_at"] else ""
+            )
+            latest_part = (
+                f" Latest {latest_reply['sender_role']} update: {latest_reply['content']}"
+                if latest_reply
+                else ""
+            )
+            reply = validate_agent_reply(
+                f"Ticket {data['ticket_number']} ({data['category']}, "
+                f"priority: {data['priority']}) is currently '{data['status']}'."
+                f"{resolved_part}{latest_part}",
+                allowed_orders=allowed_orders,
+                allowed_refunds=allowed_refunds,
+                allowed_tickets=allowed_tickets,
+            )
+            return AgentOutcome(
+                reply=reply,
+                intent="ticket_status",
+                tool_used="check_ticket",
+                steps_executed=steps,
+                llm_decision=llm_decision,
+            )
+
     if classification.intent == "order_tracking" or (
         entities.order_number
         and not entities.resolved_from_history
