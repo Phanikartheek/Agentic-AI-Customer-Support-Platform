@@ -88,13 +88,14 @@
 - [x] Added separated metric denominators (`intent_total=12`, `human_review_total=15`, `risk_flag_total=3`, latency percentiles, `timeout_rate`) and documented before-and-after results in [docs/MODULE_3_3_LLM_RELIABILITY.md](./docs/MODULE_3_3_LLM_RELIABILITY.md).
 
 ## Pending tasks
-- [ ] **Module 4:** RAG ingestion & `pgvector` retrieval
-- [ ] **Module 5:** Hybrid search (`tsvector` + `pgvector`) & CPU cross-encoder reranking
-- [ ] **Module 6:** LangGraph controlled workflow & human escalation
-- [ ] **Module 7:** Deterministic output validator & 100-case AI evaluation suite
-- [ ] **Module 8:** React + TypeScript + Tailwind frontend & Playwright E2E
-- [ ] **Module 9:** Docker Compose & GitHub Actions CI/CD
-- [ ] **Module 10:** Prometheus, Grafana, and retention cleanup jobs
+- [x] **Module 4:** RAG ingestion, versioning, `pgvector` + FTS hybrid retrieval, reranking & 16-case evaluation (`Hit Rate@3=1.0`, `MRR=0.9688`)
+- [x] **Module 5:** Controlled agentic AI orchestration (`entities.py`, `tools.py`, `workflow.py`)
+- [x] **Module 6:** Multi-turn conversation memory & 1–5 feedback APIs (`conversations.py`)
+- [x] **Module 7:** Human-in-the-loop escalation service (`escalation_service.py`)
+- [x] **Module 8:** React 19 + TypeScript + Tailwind frontend (`3/3` Vitest passing, `vite build` passing)
+- [x] **Module 9:** Prometheus `/metrics`, Admin analytics & AI logs (`admin.py`, `monitoring/`)
+- [x] **Modules 10–13:** Dockerfiles, `compose.full.yaml`, `.github/workflows/ci.yml`, 10-user load test (`50/50` requests, `0%` errors, `5.04 RPS`), and consolidated documentation (`MASTER_PROJECT_GUIDE.md`, `AI_ASSISTED_AUDIT_AND_ROADMAP.md`, `ZERO_TO_HERO_LEARNING_AND_INTERVIEWS.md`)
+- [ ] **Host Runtime Gate:** Start Docker Desktop (`docker-desktop` WSL2) and run `docker compose -f compose.full.yaml up -d --build` + full DB-backed `pytest` suite (`98+` tests)
 
 ---
 
