@@ -55,9 +55,11 @@ async def get_db(request: Request) -> AsyncGenerator[AsyncSession]:
     async with session_factory() as session:
         try:
             yield session
-            await session.commit()
+            if session.in_transaction():
+                await session.commit()
         except Exception:
-            await session.rollback()
+            if session.in_transaction():
+                await session.rollback()
             raise
 
 
