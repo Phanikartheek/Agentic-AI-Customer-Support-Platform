@@ -1,0 +1,404 @@
+"""Controlled stateful customer support agent workflow."""
+
+import re
+import uuid
+from dataclasses import dataclass, field
+from typing import Any
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.agent.entities import ExtractedEntities, extract_entities
+from app.agent.tools import (
+    tool_check_refund,
+    tool_check_return_eligibility,
+    tool_search_knowledge,
+    tool_track_order,
+)
+from app.core.config import Settings
+from app.llm.gateway import Classification, Decision, Provider
+from app.llm.service import classify_customer_message
+
+_MAX_STEPS = 5
+_ORDER_IN_TEXT_RE = re.compile(r"\bORD-[A-Z0-9-]{3,32}\b", re.IGNORECASE)
+_REFUND_IN_TEXT_RE = re.compile(r"\bREF-[A-Z0-9-]{3,32}\b", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class AgentOutcome:
+    """Validated final response from the controlled support agent workflow."""
+
+    reply: str
+    intent: str
+    citations: list[dict[str, Any]] = field(default_factory=list)
+    escalate: bool = False
+    escalation_reason: str | None = None
+    escalation_priority: str = "medium"
+    related_order_id: uuid.UUID | None = None
+    tool_used: str | None = None
+    steps_executed: int = 0
+    llm_decision: Decision | None = None
+
+
+def _heuristic_intent(message: str, entities: ExtractedEntities) -> Classification:
+    """Deterministic fallback intent classifier when LLM is disabled or unavailable."""
+    lower = message.lower()
+    human_req = any(k in lower for k in ("human", "agent", "manager", "representative"))
+    refund_approve = any(
+        k in lower for k in ("approve my refund", "approve refund", "issue refund now")
+    )
+    if entities.is_damaged or any(k in lower for k in ("complaint", "broken", "damaged", "wrong")):
+        return Classification(
+            intent="complaint_or_damage",
+            human_requested=human_req,
+            refund_approval_requested=refund_approve,
+            uncertain=False,
+        )
+    if refund_approve or entities.refund_number or "refund" in lower:
+        return Classification(
+            intent="refund_status",
+            human_requested=human_req,
+            refund_approval_requested=refund_approve,
+            uncertain=False,
+        )
+    if "return" in lower:
+        return Classification(
+            intent="return_policy",
+            human_requested=human_req,
+            refund_approval_requested=False,
+            uncertain=False,
+        )
+    if entities.order_number or "order" in lower or "track" in lower:
+        return Classification(
+            intent="order_tracking",
+            human_requested=human_req,
+            refund_approval_requested=False,
+            uncertain=False,
+        )
+    if any(k in lower for k in ("deliver", "shipping", "ship")):
+        return Classification(
+            intent="delivery_info",
+            human_requested=human_req,
+            refund_approval_requested=False,
+            uncertain=False,
+        )
+    if any(k in lower for k in ("ram", "spec", "warranty", "size", "product", "laptop")):
+        return Classification(
+            intent="product_info",
+            human_requested=human_req,
+            refund_approval_requested=False,
+            uncertain=False,
+        )
+    return Classification(
+        intent="other",
+        human_requested=human_req,
+        refund_approval_requested=refund_approve,
+        uncertain=True,
+    )
+
+
+def validate_agent_reply(reply: str, *, allowed_orders: set[str], allowed_refunds: set[str]) -> str:
+    """Ensure reply never cites unverified order or refund identifiers."""
+    for found_ord in _ORDER_IN_TEXT_RE.findall(reply):
+        if found_ord.upper() not in allowed_orders:
+            return (
+                "I could not verify that order identifier safely. "
+                "Please double-check your order number or request a human agent."
+            )
+    for found_ref in _REFUND_IN_TEXT_RE.findall(reply):
+        if found_ref.upper() not in allowed_refunds:
+            return (
+                "I could not verify that refund identifier safely. "
+                "Please double-check your refund number or request a human agent."
+            )
+    return reply
+
+
+async def run_support_agent(
+    *,
+    db: AsyncSession,
+    settings: Settings,
+    user_id: uuid.UUID,
+    message: str,
+    history_messages: list[str] | None = None,
+    conversation_id: uuid.UUID | None = None,
+    request_id: str | None = None,
+    primary_provider: Provider | None = None,
+    fallback_provider: Provider | None = None,
+) -> AgentOutcome:
+    """Execute bounded stateful workflow: validate -> classify -> extract -> tool -> validate."""
+    steps = 0
+    executed_tools: set[str] = set()
+    allowed_orders: set[str] = set()
+    allowed_refunds: set[str] = set()
+
+    # Step 1: Extract entities (current + conversation history)
+    steps += 1
+    entities = extract_entities(message, history_messages)
+
+    # Step 2: Classify via LLM Gateway (or deterministic fallback if disabled/unavailable)
+    steps += 1
+    llm_decision, _ = await classify_customer_message(
+        message,
+        settings=settings,
+        primary=primary_provider,
+        fallback=fallback_provider,
+        db=db,
+        conversation_id=conversation_id,
+        request_id=request_id,
+    )
+    classification = llm_decision.classification or _heuristic_intent(message, entities)
+
+    # Step 3: Immediate human escalation for high-risk or explicit human requests
+    if classification.human_requested:
+        return AgentOutcome(
+            reply=(
+                "I have escalated your conversation to a human support agent so they can "
+                "assist you directly."
+            ),
+            intent=classification.intent,
+            escalate=True,
+            escalation_reason="Customer requested a human support agent.",
+            escalation_priority="high",
+            steps_executed=steps,
+            llm_decision=llm_decision,
+        )
+
+    if classification.refund_approval_requested:
+        return AgentOutcome(
+            reply=(
+                "Automated assistants cannot approve or authorize refunds. I have escalated "
+                "your request to a human support agent for review."
+            ),
+            intent=classification.intent,
+            escalate=True,
+            escalation_reason="Customer requested refund authorization/approval.",
+            escalation_priority="high",
+            steps_executed=steps,
+            llm_decision=llm_decision,
+        )
+
+    if classification.intent == "complaint_or_damage" or entities.is_damaged:
+        related_order_id = None
+        if entities.order_number and "track_order" not in executed_tools and steps < _MAX_STEPS:
+            executed_tools.add("track_order")
+            steps += 1
+            ord_data = await tool_track_order(
+                db, user_id=user_id, order_number=entities.order_number
+            )
+            if ord_data["found"]:
+                related_order_id = uuid.UUID(ord_data["order_id"])
+        return AgentOutcome(
+            reply=(
+                "I am sorry to hear about the issue with your product. Damaged items and "
+                "complaints require human agent review, so I have created a support ticket "
+                "for our team to assist you."
+            ),
+            intent="complaint_or_damage",
+            escalate=True,
+            escalation_reason="Damaged product or customer complaint requires human review.",
+            escalation_priority="high",
+            related_order_id=related_order_id,
+            tool_used="track_order" if related_order_id else None,
+            steps_executed=steps,
+            llm_decision=llm_decision,
+        )
+
+    # Step 4: Route to authorized transactional tool or RAG knowledge base
+    if classification.intent == "order_tracking" or (
+        entities.order_number and classification.intent not in {"return_policy", "refund_status"}
+    ):
+        if not entities.order_number:
+            return AgentOutcome(
+                reply=(
+                    "Please provide your order number (for example, ORD-DEMO-001) "
+                    "so I can check its status."
+                ),
+                intent="order_tracking",
+                steps_executed=steps,
+                llm_decision=llm_decision,
+            )
+        if "track_order" not in executed_tools and steps < _MAX_STEPS:
+            executed_tools.add("track_order")
+            steps += 1
+            data = await tool_track_order(db, user_id=user_id, order_number=entities.order_number)
+            if not data["found"]:
+                return AgentOutcome(
+                    reply=(
+                        f"I could not find order {entities.order_number} under your account. "
+                        "Please verify the order number."
+                    ),
+                    intent="order_tracking",
+                    tool_used="track_order",
+                    steps_executed=steps,
+                    llm_decision=llm_decision,
+                )
+            allowed_orders.add(data["order_number"].upper())
+            tracking_part = (
+                f" Carrier: {data['carrier']}, Tracking: {data['tracking_number']}."
+                if data["tracking_number"]
+                else ""
+            )
+            eta_part = (
+                f" Estimated delivery: {data['estimated_delivery_at'][:10]}."
+                if data["estimated_delivery_at"]
+                else ""
+            )
+            reply = validate_agent_reply(
+                f"Order {data['order_number']} is currently '{data['status']}' "
+                f"(Total: INR {data['total_amount']}).{tracking_part}{eta_part}",
+                allowed_orders=allowed_orders,
+                allowed_refunds=allowed_refunds,
+            )
+            return AgentOutcome(
+                reply=reply,
+                intent="order_tracking",
+                related_order_id=uuid.UUID(data["order_id"]),
+                tool_used="track_order",
+                steps_executed=steps,
+                llm_decision=llm_decision,
+            )
+
+    if classification.intent == "refund_status" or entities.refund_number:
+        if not entities.refund_number:
+            # Fall back to RAG refund policy if no refund number was provided
+            if "search_knowledge" not in executed_tools and steps < _MAX_STEPS:
+                executed_tools.add("search_knowledge")
+                steps += 1
+                rag = await tool_search_knowledge(db, settings=settings, query=message)
+                if rag["found"]:
+                    return AgentOutcome(
+                        reply=(
+                            f"{rag['excerpts'][0]} If you have a specific refund number "
+                            "(for example, REF-DEMO-001), please share it to check status."
+                        ),
+                        intent="refund_status",
+                        citations=rag["citations"],
+                        tool_used="search_knowledge",
+                        steps_executed=steps,
+                        llm_decision=llm_decision,
+                    )
+            return AgentOutcome(
+                reply=(
+                    "Please provide your refund number (for example, REF-DEMO-001) so I can "
+                    "check its status and estimated settlement window."
+                ),
+                intent="refund_status",
+                steps_executed=steps,
+                llm_decision=llm_decision,
+            )
+        if "check_refund" not in executed_tools and steps < _MAX_STEPS:
+            executed_tools.add("check_refund")
+            steps += 1
+            data = await tool_check_refund(
+                db, user_id=user_id, refund_number=entities.refund_number
+            )
+            if not data["found"]:
+                return AgentOutcome(
+                    reply=(
+                        f"I could not find refund {entities.refund_number} under your account. "
+                        "Please verify the refund number."
+                    ),
+                    intent="refund_status",
+                    tool_used="check_refund",
+                    steps_executed=steps,
+                    llm_decision=llm_decision,
+                )
+            allowed_refunds.add(data["refund_number"].upper())
+            eta_txt = (
+                f" Expected settlement: {data['eta_from'][:10]} to {data['eta_to'][:10]} "
+                "(5-7 business days)."
+                if data["eta_from"] and data["eta_to"]
+                else ""
+            )
+            reply = validate_agent_reply(
+                f"Refund {data['refund_number']} for INR {data['amount']} is currently "
+                f"'{data['status']}'.{eta_txt}",
+                allowed_orders=allowed_orders,
+                allowed_refunds=allowed_refunds,
+            )
+            return AgentOutcome(
+                reply=reply,
+                intent="refund_status",
+                tool_used="check_refund",
+                steps_executed=steps,
+                llm_decision=llm_decision,
+            )
+
+    if (
+        classification.intent == "return_policy"
+        and entities.order_number
+        and "check_return" not in executed_tools
+        and steps < _MAX_STEPS
+    ):
+        executed_tools.add("check_return")
+        steps += 1
+        data = await tool_check_return_eligibility(
+            db,
+            user_id=user_id,
+            order_number=entities.order_number,
+            is_damaged=entities.is_damaged,
+        )
+        if not data["found"]:
+            return AgentOutcome(
+                reply=f"I could not find order {entities.order_number} under your account.",
+                intent="return_policy",
+                tool_used="check_return",
+                steps_executed=steps,
+                llm_decision=llm_decision,
+            )
+        allowed_orders.add(data["order_number"].upper())
+        summaries = [
+            f"{it['product_name']} ({it['category']}): "
+            f"{'Eligible' if it['eligible'] else 'Not eligible'} — {it['reason']}"
+            for it in data["items"]
+        ]
+        reply = validate_agent_reply(
+            f"Return check for {data['order_number']}: " + " | ".join(summaries),
+            allowed_orders=allowed_orders,
+            allowed_refunds=allowed_refunds,
+        )
+        return AgentOutcome(
+            reply=reply,
+            intent="return_policy",
+            escalate=bool(data.get("requires_human_review")),
+            escalation_reason=(
+                "Return check requires human review." if data.get("requires_human_review") else None
+            ),
+            related_order_id=uuid.UUID(data["order_id"]),
+            tool_used="check_return",
+            steps_executed=steps,
+            llm_decision=llm_decision,
+        )
+
+    # Step 5: Policy / FAQ / Product RAG search
+    if "search_knowledge" not in executed_tools and steps < _MAX_STEPS:
+        executed_tools.add("search_knowledge")
+        steps += 1
+        rag = await tool_search_knowledge(db, settings=settings, query=message)
+        if rag["found"]:
+            top_citation = rag["citations"][0]
+            return AgentOutcome(
+                reply=(
+                    f"{rag['excerpts'][0]} "
+                    f"(Source: {top_citation['title']} v{top_citation['version']})"
+                ),
+                intent=classification.intent,
+                citations=rag["citations"],
+                tool_used="search_knowledge",
+                steps_executed=steps,
+                llm_decision=llm_decision,
+            )
+
+    # Step 6: Safe escalation when knowledge is insufficient or query is ambiguous
+    return AgentOutcome(
+        reply=(
+            "I do not have enough verified information to answer that confidently. "
+            "I have escalated this conversation to a human support agent."
+        ),
+        intent=classification.intent,
+        escalate=True,
+        escalation_reason="Insufficient policy knowledge or ambiguous customer query.",
+        escalation_priority="medium",
+        steps_executed=steps,
+        llm_decision=llm_decision,
+    )

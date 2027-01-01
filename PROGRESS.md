@@ -1,7 +1,7 @@
 # SupportIQ — Project Progress Tracker
 
-> **Current Module** · Module 2.3.3 Phase B · Business APIs implemented
-> **Implementation status** · The backend now supports authenticated order tracking, refund estimates, return checks and ticket workflows. AI integration, frontend and deployment remain pending.
+> **Current Module** · Module 3.3 Complete · LLM Gateway Reliability & Optimization
+> **Implementation status** · Async Gemini (`gemini-3.1-flash-lite`, `4s`) and OpenRouter (`openrouter/free`, `6s`, `max_tokens=256`, `reasoning=none`) adapters, `support-intent-v2` prompt, `10s` total timeout budget, PII/secret sanitizer, and PostgreSQL `AIExecutionLog` telemetry are implemented and verified.
 
 ---
 
@@ -76,15 +76,35 @@
 - [x] Added explicit Pydantic v2 OpenAPI response schemas (`backend/app/schemas/business.py`), UTC normalization in `policy.py`, and eager `business_limiter` initialization.
 - [x] Verified `30/30` strictly read-only live API checks via `backend/scripts/verify_business_apis.py` (loopback-only, redirect-disabled, ticket mutations blocked on dev DB) and all positive/negative ticket reply/resolution/concurrency tests against an isolated Uvicorn + disposable PostgreSQL DB (`70/70` `pytest` passing, consistent `ruff check` & `ruff format --check`). Documented in [docs/MODULE_2_3_3_LIVE_API_VERIFICATION.md](./docs/MODULE_2_3_3_LIVE_API_VERIFICATION.md).
 
+## Module 3.1 & 3.2 — LLM Gateway & Live Provider Integration
+
+- [x] Implemented typed intent classification gateway (`backend/app/llm/gateway.py`) with 7 intents, 3 risk flags, and bounded fallback (`8/8` gateway tests).
+- [x] Implemented async `GeminiProvider` (`gemini-3.8-flash`) and `OpenRouterProvider` (`openrouter/free` / `*:free` enforced) with `SecretStr` config, `sanitize_for_llm()`, FastAPI `aclose()` cleanup, and `AIExecutionLog` telemetry (`95/95` `pytest` passing, `ruff check` & `ruff format --check` passing).
+- [x] Verified live Gemini (`gemini-3.1-flash-lite`: `15/15` PASS, `0` failed, exit `0`) and live OpenRouter (`openrouter/free`: `11/15` PASS, `4` failed, exit `1`) across all 15 English, Telugu, and Romanized Telugu cases, plus `97/97` `pytest` passing. Documented in [docs/MODULE_3_2_LLM_PROVIDER_INTEGRATION.md](./docs/MODULE_3_2_LLM_PROVIDER_INTEGRATION.md) and [docs/MODULE_3_2_LIVE_LLM_VERIFICATION.md](./docs/MODULE_3_2_LIVE_LLM_VERIFICATION.md).
+
+## Module 3.3 — Reliability, Timeouts & OpenRouter Optimization
+
+- [x] Aligned default `GEMINI_MODEL_ID=gemini-3.1-flash-lite`, enforced `4s` / `6s` / `10s` wall-clock timeouts, bumped prompt to `support-intent-v2`, and added `OPENROUTER_MAX_TOKENS=256` + `OPENROUTER_DISABLE_REASONING=true` (OpenRouter max latency reduced from `146,428 ms` to `2,587 ms`, pass rate improved `11/15` -> `14/15`).
+- [x] Added separated metric denominators (`intent_total=12`, `human_review_total=15`, `risk_flag_total=3`, latency percentiles, `timeout_rate`) and documented before-and-after results in [docs/MODULE_3_3_LLM_RELIABILITY.md](./docs/MODULE_3_3_LLM_RELIABILITY.md).
+
 ## Pending tasks
-- [ ] **Module 3:** LLM Gateway (Gemini Free + OpenRouter fallback + prompt versioning)
-- [ ] **Module 4:** RAG ingestion & `pgvector` retrieval
-- [ ] **Module 5:** Hybrid search (`tsvector` + `pgvector`) & CPU cross-encoder reranking
-- [ ] **Module 6:** LangGraph controlled workflow & human escalation
-- [ ] **Module 7:** Deterministic output validator & 100-case AI evaluation suite
-- [ ] **Module 8:** React + TypeScript + Tailwind frontend & Playwright E2E
-- [ ] **Module 9:** Docker Compose & GitHub Actions CI/CD
-- [ ] **Module 10:** Prometheus, Grafana, and retention cleanup jobs
+- [x] **Module 4:** RAG ingestion, versioning, `pgvector` + FTS hybrid retrieval, reranking & 16-case evaluation (`Hit Rate@3=1.0`, `MRR=0.9688`)
+- [x] **Module 5:** Controlled agentic AI orchestration (`entities.py`, `tools.py`, `workflow.py`)
+- [x] **Module 6:** Multi-turn conversation memory & 1–5 feedback APIs (`conversations.py`)
+- [x] **Module 7:** Human-in-the-loop escalation service (`escalation_service.py`)
+- [x] **Module 8:** React 19 + TypeScript + Tailwind frontend (`3/3` Vitest passing, `vite build` passing)
+- [x] **Module 9:** Prometheus `/metrics`, Admin analytics & AI logs (`admin.py`, `monitoring/`)
+- [x] **Modules 10–13:** Dockerfiles, `compose.full.yaml`, `.github/workflows/ci.yml`, 10-user load test (`50/50` requests, `0%` errors, `5.04 RPS`), and consolidated documentation (`MASTER_PROJECT_GUIDE.md`, `AI_ASSISTED_AUDIT_AND_ROADMAP.md`, `ZERO_TO_HERO_LEARNING_AND_INTERVIEWS.md`)
+- [x] **Modules 5–7 PostgreSQL Integration:** Verified end-to-end RAG chat, multi-turn order/return/refund tools, `Feedback (-1, 1)` constraint alignment, cross-customer `404` isolation, duplicate-safe ticket escalation, and agent resolution against live PostgreSQL (`113/113` `pytest` passing, `30/30` live smoke checks passing).
+- [x] **Modules 8–13 Integration Verification & Hardening:**
+  - Aligned `frontend/src/lib/types.ts`, `CustomerDashboard.tsx`, and `AgentDashboard.tsx` with backend schemas (`ticket_id`, `replies`, `order_item_id`, `name`, `ordered_at`) and added frontend regression tests (`4/4` Vitest passing, `tsc -b && vite build` passing).
+  - Added PostgreSQL integration tests for `GET /api/v1/admin/analytics` (empty DB `None` rates, seeded counts/rates, non-admin `403`, `/metrics` secret-safety) and RAG/agent reliability tests (`min_score=0.15` stop-word gating, prompt-injection & unverified ID blocking) -> `116/116` `pytest` passing (`70` offline + `46` `@pytest.mark.postgres`), `ruff check` & `ruff format --check` passing, `pip check` passing, `alembic check` passing (`0` drift).
+  - Verified full containerized stack (`docker compose -f compose.full.yaml up -d --build`): `db`, `backend`, `frontend`, `prometheus`, and `grafana` up, `backend` `/health/ready` (`database: connected`), `frontend` Nginx proxy `/api/v1/health` (`200`), Prometheus `supportiq-backend` target `up`, Grafana `Prometheus` datasource provisioned (`401` when unauthenticated), restart persistence verified, and `30/30` live API checks passing.
+- [x] **Final End-to-End & Release Readiness Verification:**
+  - **Playwright Browser E2E:** Installed `@playwright/test` + Chromium (`frontend/playwright.config.ts`, `frontend/e2e/supportiq.spec.ts`); `1/1` full-stack E2E suite passed (`0` 5xx errors) covering registration, invalid login, RBAC, Maya orders/return check/refunds, RAG AI Assistant chat, `+1`/`-1` feedback, refresh persistence, human escalation/ticket creation, Arjun cross-customer isolation, Priya agent reply/resolution, Maya ticket visibility, and Marcus admin analytics.
+  - **Live LLM Providers:** `verify_llm_gateway.py --live --provider gemini` (`15/15` PASS, `intent_accuracy=1.0`, `avg_latency_ms=524.13`) and `--provider openrouter` (`15/15` PASS, `intent_accuracy=1.0`, `avg_latency_ms=875.13`); ingested 6 ShopEase KB docs via `gemini-embedding-001` (`201` x 6), verified live RAG citations (`ShopEase Return Policy` v1, score `0.6949`), `AIExecutionLog` persistence, and fault-injected primary outage -> live OpenRouter fallback.
+  - **CI & Test Markers:** Registered `postgres` marker in `backend/pyproject.toml` (`70` offline, `46` `postgres`) and updated `.github/workflows/ci.yml` with separate offline (`-m "not postgres"`) and `pgvector/pgvector:pg16` (`-m postgres`) jobs.
+  - **Security & Load Baseline:** Upgraded `vitest@^5.1.2` + `jsdom@^31.3.0` (`npm audit` -> `0` vulnerabilities; `pip-audit -r backend/requirements.txt` -> `0` vulnerabilities); ramped load test (`2 -> 5 -> 10` concurrency) recorded `0%` errors at `2` (`93.67 RPS`, `p50=15.49ms`) & `5` (`117.32 RPS`, `p50=34.54ms`), and `4%` (`2/50` HTTP `429` rate-limited after `85` rapid requests; `0` 5xx errors) at `10` (`123.18 RPS`, `p50=75.32ms`, `p95=108.55ms`).
 
 ---
 
@@ -106,4 +126,4 @@
 ---
 
 ## Next Implementation Step
-Begin Module 3 with a Gemini gateway, OpenRouter fallback and versioned prompts. Keep order, refund and return calculations in the business APIs.
+Begin Module 4 (RAG ingestion & `pgvector` retrieval), or run `verify_llm_gateway.py --live` once free-tier API keys are configured locally.

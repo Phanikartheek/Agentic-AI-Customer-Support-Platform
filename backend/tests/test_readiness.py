@@ -40,6 +40,7 @@ def test_readiness_returns_503_on_unreachable_db_without_exposing_credentials() 
         assert ready.json()["database"] == "unavailable"
 
 
+@pytest.mark.postgres
 def test_readiness_returns_200_with_live_database() -> None:
     """Verify /health/ready and /api/v1/health/ready return 200 against live PostgreSQL."""
     settings = get_settings()

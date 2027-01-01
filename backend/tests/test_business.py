@@ -78,6 +78,7 @@ def api(rbac_fixture):
         yield client, auth, rbac_fixture["resources"]
 
 
+@pytest.mark.postgres
 def test_commerce(api, rbac_fixture):
     c, auth, r = api
 
@@ -160,6 +161,7 @@ def test_commerce(api, rbac_fixture):
     assert ref_body["eta_to"].startswith("2027-01-08")
 
 
+@pytest.mark.postgres
 def test_ticket_lifecycle(api):
     c, auth, r = api
     a, b, agent = auth("cust_a"), auth("cust_b"), auth("agent")
@@ -183,6 +185,7 @@ def test_ticket_lifecycle(api):
     assert result["resolved_at"] and result["replies"][-1]["content"] == "Replacement issued"
 
 
+@pytest.mark.postgres
 def test_per_user_rate_limit(api):
     c, auth, _ = api
     assert c.get("orders", headers=auth("cust_a")).status_code == 200
@@ -193,6 +196,7 @@ def test_per_user_rate_limit(api):
     assert c.get("tickets", headers=auth("cust_b")).status_code == 200
 
 
+@pytest.mark.postgres
 def test_openapi_schemas_and_ticket_validation_edges(api, rbac_fixture) -> None:
     """Verify explicit Pydantic OpenAPI schemas and ticket validation/concurrent edges."""
     c, auth, r = api
@@ -304,6 +308,7 @@ def test_verify_business_apis_safety_guards() -> None:
     assert "/resolve" not in run_section
 
 
+@pytest.mark.postgres
 def test_live_server_positive_ticket_mutations_on_disposable_db(rbac_fixture) -> None:
     """Verify positive ticket replies, resolutions, and DB state against live Uvicorn."""
     settings = rbac_fixture["settings"]
