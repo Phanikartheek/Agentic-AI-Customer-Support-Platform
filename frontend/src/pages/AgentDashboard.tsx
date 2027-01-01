@@ -1,24 +1,10 @@
 import { FormEvent, useEffect, useState } from "react";
 import { AppShell } from "../components/AppShell";
 import { apiRequest } from "../lib/api";
-
-interface TicketItem {
-  id: string;
-  ticket_number: string;
-  status: string;
-  priority: string;
-  category: string;
-  created_at: string;
-}
-
-interface TicketDetail extends TicketItem {
-  escalation_reason: string;
-  ai_summary: string;
-  messages: { id: string; sender_role: string; content: string; created_at: string }[];
-}
+import type { TicketDetail, TicketSummary } from "../lib/types";
 
 export function AgentDashboard() {
-  const [tickets, setTickets] = useState<TicketItem[]>([]);
+  const [tickets, setTickets] = useState<TicketSummary[]>([]);
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [priorityFilter, setPriorityFilter] = useState<string>("all");
   const [selected, setSelected] = useState<TicketDetail | null>(null);
@@ -27,17 +13,19 @@ export function AgentDashboard() {
   const [error, setError] = useState<string | null>(null);
 
   async function loadQueue() {
-    const res = await apiRequest<{ items: TicketItem[] }>("/api/v1/tickets?page_size=50");
+    const res = await apiRequest<{ items: TicketSummary[] }>("/api/v1/tickets?page_size=50");
     setTickets(res.items);
   }
 
   useEffect(() => {
-    loadQueue().catch(() => {});
+    loadQueue().catch((err) =>
+      setError(err instanceof Error ? err.message : "Failed to load ticket queue."),
+    );
   }, []);
 
-  async function openTicket(id: string) {
+  async function openTicket(ticketId: string) {
     setError(null);
-    const d = await apiRequest<TicketDetail>(`/api/v1/tickets/${id}`);
+    const d = await apiRequest<TicketDetail>(`/api/v1/tickets/${ticketId}`);
     setSelected(d);
   }
 
@@ -46,12 +34,12 @@ export function AgentDashboard() {
     if (!selected || !replyText.trim()) return;
     setError(null);
     try {
-      await apiRequest(`/api/v1/tickets/${selected.id}/replies`, {
+      await apiRequest(`/api/v1/tickets/${selected.ticket_id}/replies`, {
         method: "POST",
         body: JSON.stringify({ content: replyText.trim() }),
       });
       setReplyText("");
-      await openTicket(selected.id);
+      await openTicket(selected.ticket_id);
       await loadQueue();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to send reply.");
@@ -63,12 +51,12 @@ export function AgentDashboard() {
     if (!selected || !resolutionNote.trim()) return;
     setError(null);
     try {
-      await apiRequest(`/api/v1/tickets/${selected.id}/resolve`, {
+      await apiRequest(`/api/v1/tickets/${selected.ticket_id}/resolve`, {
         method: "PATCH",
         body: JSON.stringify({ resolution_note: resolutionNote.trim() }),
       });
       setResolutionNote("");
-      await openTicket(selected.id);
+      await openTicket(selected.ticket_id);
       await loadQueue();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to resolve ticket.");
@@ -132,12 +120,12 @@ export function AgentDashboard() {
           </div>
           <ul className="max-h-96 divide-y divide-slate-100 overflow-y-auto">
             {filtered.map((t) => (
-              <li key={t.id}>
+              <li key={t.ticket_id}>
                 <button
                   type="button"
-                  onClick={() => openTicket(t.id)}
+                  onClick={() => openTicket(t.ticket_id)}
                   className={`w-full px-2 py-2.5 text-left text-xs ${
-                    selected?.id === t.id ? "bg-indigo-50" : "hover:bg-slate-50"
+                    selected?.ticket_id === t.ticket_id ? "bg-indigo-50" : "hover:bg-slate-50"
                   }`}
                 >
                   <div className="font-medium text-slate-900">{t.ticket_number}</div>
@@ -159,7 +147,7 @@ export function AgentDashboard() {
                 <div>
                   <h2 className="text-base font-semibold">{selected.ticket_number}</h2>
                   <p className="text-xs text-slate-500">
-                    Escalation: {selected.escalation_reason}
+                    Category: {selected.category} · Priority: {selected.priority}
                   </p>
                 </div>
                 <span className="rounded bg-slate-100 px-2 py-1 text-xs font-medium">
@@ -172,7 +160,7 @@ export function AgentDashboard() {
               </div>
 
               <div className="max-h-64 space-y-2 overflow-y-auto rounded border border-slate-100 bg-slate-50 p-3">
-                {selected.messages.map((m) => (
+                {selected.replies.map((m) => (
                   <div key={m.id} className="rounded border border-slate-200 bg-white p-2 text-xs">
                     <span className="font-semibold uppercase">{m.sender_role}: </span>
                     <span>{m.content}</span>

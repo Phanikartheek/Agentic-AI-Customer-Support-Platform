@@ -126,6 +126,37 @@ def test_reranker_relevance_filtering_and_citations() -> None:
     assert "7-day" in citations[0]["excerpt"]
 
 
+def test_stop_word_filtering_and_min_relevance_threshold_015() -> None:
+    doc_id = uuid.uuid4()
+    policy_chunk = RetrievedChunk(
+        chunk_id=uuid.uuid4(),
+        document_id=doc_id,
+        title="ShopEase Return Policy",
+        doc_type="return_policy",
+        version=1,
+        chunk_index=0,
+        content="What is the electronics return window? Electronics have a 7-day return window.",
+        semantic_score=0.10,
+        lexical_score=0.0,
+        combined_score=0.0,
+    )
+    # Stop-word-only or out-of-domain query must not pass min_score=0.15
+    assert rerank_candidates("what is the for my", [policy_chunk], min_score=0.15) == []
+    assert (
+        rerank_candidates("What is the recipe for chocolate cake?", [policy_chunk], min_score=0.15)
+        == []
+    )
+
+    # Relevant query retains chunk at min_score=0.15 due to domain term overlap
+    relevant = rerank_candidates(
+        "What is the electronics return window?",
+        [policy_chunk],
+        min_score=0.15,
+    )
+    assert len(relevant) == 1
+    assert relevant[0].combined_score >= 0.15
+
+
 def test_corpus_and_offline_retrieval_evaluation() -> None:
     assert len(SHOPEASE_KNOWLEDGE_DOCUMENTS) >= 6
     metrics = asyncio.run(

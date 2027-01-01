@@ -1,77 +1,16 @@
 import { FormEvent, useEffect, useState } from "react";
 import { AppShell } from "../components/AppShell";
 import { apiRequest } from "../lib/api";
-
-interface ConversationSummary {
-  id: string;
-  status: string;
-  last_message_at: string;
-}
-
-interface Citation {
-  title: string;
-  doc_type: string;
-  version: number;
-  score: number;
-}
-
-interface ChatMessage {
-  id: string;
-  sender_type: string;
-  content: string;
-  citations?: Citation[] | null;
-}
-
-interface OrderSummary {
-  order_number: string;
-  status: string;
-  total_amount: string;
-}
-
-interface OrderItem {
-  id: string;
-  product_name: string;
-  category: string;
-  quantity: number;
-}
-
-interface OrderDetail {
-  order_number: string;
-  status: string;
-  carrier: string | null;
-  tracking_number: string | null;
-  estimated_delivery_at: string | null;
-  items: OrderItem[];
-}
-
-interface ReturnCheckResult {
-  eligible: boolean;
-  requires_human_review: boolean;
-  window_days: number;
-  reason: string;
-}
-
-interface RefundDetail {
-  refund_number: string;
-  status: string;
-  amount: string;
-  eta_from: string | null;
-  eta_to: string | null;
-}
-
-interface TicketSummary {
-  id: string;
-  ticket_number: string;
-  status: string;
-  priority: string;
-  category: string;
-}
-
-interface TicketDetail extends TicketSummary {
-  ai_summary: string;
-  escalation_reason: string;
-  messages: { id: string; sender_role: string; content: string; created_at: string }[];
-}
+import type {
+  ChatMessage,
+  ConversationSummary,
+  OrderDetail,
+  OrderSummary,
+  RefundDetail,
+  ReturnCheckResult,
+  TicketDetail,
+  TicketSummary,
+} from "../lib/types";
 
 const SUGGESTED_QUESTIONS = [
   "What is the return window for electronics?",
@@ -214,20 +153,20 @@ export function CustomerDashboard() {
     }
   }
 
-  async function openTicket(id: string) {
-    const detail = await apiRequest<TicketDetail>(`/api/v1/tickets/${id}`);
+  async function openTicket(ticketId: string) {
+    const detail = await apiRequest<TicketDetail>(`/api/v1/tickets/${ticketId}`);
     setSelectedTicket(detail);
   }
 
   async function sendTicketReply(e: FormEvent) {
     e.preventDefault();
     if (!selectedTicket || !ticketReply.trim()) return;
-    await apiRequest(`/api/v1/tickets/${selectedTicket.id}/replies`, {
+    await apiRequest(`/api/v1/tickets/${selectedTicket.ticket_id}/replies`, {
       method: "POST",
       body: JSON.stringify({ content: ticketReply.trim() }),
     });
     setTicketReply("");
-    await openTicket(selectedTicket.id);
+    await openTicket(selectedTicket.ticket_id);
   }
 
   return (
@@ -384,7 +323,7 @@ export function CustomerDashboard() {
                     <div>
                       <div className="text-sm font-medium">{o.order_number}</div>
                       <div className="text-xs text-slate-500">
-                        {o.status} · INR {o.total_amount}
+                        {o.status} · Ordered {o.ordered_at.slice(0, 10)}
                       </div>
                     </div>
                     <button
@@ -425,18 +364,18 @@ export function CustomerDashboard() {
                 <div className="space-y-2">
                   {selectedOrder.items.map((it) => (
                     <div
-                      key={it.id}
+                      key={it.order_item_id}
                       className="flex items-center justify-between rounded border border-slate-200 p-2"
                     >
                       <div>
-                        <div className="font-medium">{it.product_name}</div>
+                        <div className="font-medium">{it.name}</div>
                         <div className="text-xs text-slate-500">
                           {it.category} · Qty {it.quantity}
                         </div>
                       </div>
                       <button
                         type="button"
-                        onClick={() => runReturnCheck(selectedOrder.order_number, it.id)}
+                        onClick={() => runReturnCheck(selectedOrder.order_number, it.order_item_id)}
                         className="rounded bg-slate-900 px-2.5 py-1 text-xs text-white"
                       >
                         Check Return
@@ -505,7 +444,7 @@ export function CustomerDashboard() {
             ) : (
               <ul className="divide-y divide-slate-100">
                 {tickets.map((t) => (
-                  <li key={t.id} className="flex items-center justify-between py-2.5">
+                  <li key={t.ticket_id} className="flex items-center justify-between py-2.5">
                     <div>
                       <div className="text-sm font-medium">{t.ticket_number}</div>
                       <div className="text-xs text-slate-500">
@@ -514,7 +453,7 @@ export function CustomerDashboard() {
                     </div>
                     <button
                       type="button"
-                      onClick={() => openTicket(t.id)}
+                      onClick={() => openTicket(t.ticket_id)}
                       className="rounded border border-slate-300 px-2.5 py-1 text-xs hover:bg-slate-100"
                     >
                       View
@@ -534,7 +473,7 @@ export function CustomerDashboard() {
                   {selectedTicket.ai_summary}
                 </div>
                 <div className="max-h-60 space-y-2 overflow-y-auto">
-                  {selectedTicket.messages.map((m) => (
+                  {selectedTicket.replies.map((m) => (
                     <div key={m.id} className="rounded border border-slate-200 p-2 text-xs">
                       <span className="font-semibold uppercase">{m.sender_role}: </span>
                       <span>{m.content}</span>

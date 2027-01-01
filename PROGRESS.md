@@ -96,7 +96,11 @@
 - [x] **Module 9:** Prometheus `/metrics`, Admin analytics & AI logs (`admin.py`, `monitoring/`)
 - [x] **Modules 10–13:** Dockerfiles, `compose.full.yaml`, `.github/workflows/ci.yml`, 10-user load test (`50/50` requests, `0%` errors, `5.04 RPS`), and consolidated documentation (`MASTER_PROJECT_GUIDE.md`, `AI_ASSISTED_AUDIT_AND_ROADMAP.md`, `ZERO_TO_HERO_LEARNING_AND_INTERVIEWS.md`)
 - [x] **Modules 5–7 PostgreSQL Integration:** Verified end-to-end RAG chat, multi-turn order/return/refund tools, `Feedback (-1, 1)` constraint alignment, cross-customer `404` isolation, duplicate-safe ticket escalation, and agent resolution against live PostgreSQL (`113/113` `pytest` passing, `30/30` live smoke checks passing).
-- [ ] **Host Runtime Gate:** Run `docker compose -f compose.full.yaml up -d --build` and Playwright E2E against the full containerized stack
+- [x] **Modules 8–13 Integration Verification & Hardening:**
+  - Aligned `frontend/src/lib/types.ts`, `CustomerDashboard.tsx`, and `AgentDashboard.tsx` with backend schemas (`ticket_id`, `replies`, `order_item_id`, `name`, `ordered_at`) and added frontend regression tests (`4/4` Vitest passing, `tsc -b && vite build` passing).
+  - Added PostgreSQL integration tests for `GET /api/v1/admin/analytics` (empty DB `None` rates, seeded counts/rates, non-admin `403`, `/metrics` secret-safety) and RAG/agent reliability tests (`min_score=0.15` stop-word gating, prompt-injection & unverified ID blocking) -> `116/116` `pytest` passing, `ruff check` & `ruff format --check` passing, `pip check` passing, `alembic check` passing (`0` drift).
+  - Verified full containerized stack (`docker compose -f compose.full.yaml up -d --build`): `db`, `backend`, `frontend`, `prometheus`, and `grafana` up, `backend` `/health/ready` (`database: connected`), `frontend` Nginx proxy `/api/v1/health` (`200`), Prometheus `supportiq-backend` target `up`, Grafana `Prometheus` datasource provisioned, restart persistence verified, and `30/30` live API checks passing.
+- [ ] **Real Browser E2E Gate:** Automated browser E2E (`chrome_devtools` MCP timed out waiting for remote debugging approval; Playwright not installed locally) — needs Chrome remote debugging approval or Playwright installation to run interactive UI flows end-to-end.
 
 ---
 
