@@ -262,7 +262,7 @@ async def append_message(
     if resolve:
         locked.status = "resolved"
         locked.resolved_at = datetime.now(UTC)
-    await db.flush()
+    await db.commit()
     return summary(locked) if resolve else message_view(msg)
 
 
