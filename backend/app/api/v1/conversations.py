@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.workflow import run_support_agent
 from app.core.config import Settings, get_settings
+from app.core.rate_limit import SlidingWindowRateLimiter
 from app.db.session import get_db
 from app.dependencies.authorization import require_customer
 from app.models.conversation import Conversation, Feedback, Message
@@ -146,6 +147,12 @@ async def send_chat_message(
     )
     if conv is None:
         raise HTTPException(status_code=404, detail="Conversation not found.")
+
+    chat_limiter: SlidingWindowRateLimiter | None = getattr(
+        request.app.state, "chat_rate_limiter", None
+    )
+    if chat_limiter is not None:
+        chat_limiter.check(f"chat:{user.id}")
 
     if payload.client_message_uuid is not None:
         dup = await db.scalar(

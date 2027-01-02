@@ -59,50 +59,97 @@ export function AdminDashboard() {
   const [docType, setDocType] = useState("faq");
   const [content, setContent] = useState("");
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   async function refreshAll() {
-    const [a, d, u, l] = await Promise.all([
-      apiRequest<AnalyticsData>("/api/v1/admin/analytics"),
-      apiRequest<{ items: KnowledgeDoc[] }>("/api/v1/knowledge/documents"),
-      apiRequest<AdminUser[]>("/api/v1/admin/users"),
-      apiRequest<AILogRow[]>("/api/v1/admin/ai-logs"),
-    ]);
-    setAnalytics(a);
-    setDocs(d.items);
-    setUsers(u);
-    setAiLogs(l);
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const [a, d, u, l] = await Promise.all([
+        apiRequest<AnalyticsData>("/api/v1/admin/analytics"),
+        apiRequest<{ items: KnowledgeDoc[] }>("/api/v1/knowledge/documents"),
+        apiRequest<AdminUser[]>("/api/v1/admin/users"),
+        apiRequest<AILogRow[]>("/api/v1/admin/ai-logs"),
+      ]);
+      setAnalytics(a);
+      setDocs(d.items);
+      setUsers(u);
+      setAiLogs(l);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : "Failed to load admin console data.");
+    } finally {
+      setLoading(false);
+    }
   }
 
   useEffect(() => {
-    refreshAll().catch(() => {});
+    void refreshAll();
   }, []);
 
   async function handleIngest(e: FormEvent) {
     e.preventDefault();
     setStatusMsg(null);
-    const res = await apiRequest<{ version: number; chunk_count: number }>(
-      "/api/v1/knowledge/documents",
-      {
-        method: "POST",
-        body: JSON.stringify({ title, doc_type: docType, content }),
-      },
-    );
-    setStatusMsg(`Ingested v${res.version} (${res.chunk_count} chunks).`);
-    setTitle("");
-    setContent("");
-    await refreshAll();
+    setActionError(null);
+    try {
+      const res = await apiRequest<{ version: number; chunk_count: number }>(
+        "/api/v1/knowledge/documents",
+        {
+          method: "POST",
+          body: JSON.stringify({ title, doc_type: docType, content }),
+        },
+      );
+      setStatusMsg(`Ingested v${res.version} (${res.chunk_count} chunks).`);
+      setTitle("");
+      setContent("");
+      await refreshAll();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Failed to ingest knowledge document.");
+    }
   }
 
   async function toggleUser(u: AdminUser) {
-    await apiRequest(`/api/v1/admin/users/${u.id}/status`, {
-      method: "PATCH",
-      body: JSON.stringify({ is_active: !u.is_active }),
-    });
-    await refreshAll();
+    setActionError(null);
+    try {
+      await apiRequest(`/api/v1/admin/users/${u.id}/status`, {
+        method: "PATCH",
+        body: JSON.stringify({ is_active: !u.is_active }),
+      });
+      await refreshAll();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Failed to update user status.");
+    }
   }
 
   return (
     <AppShell title="Admin & Observability Console">
+      {loadError && (
+        <div
+          role="alert"
+          className="mb-4 flex items-center justify-between rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
+        >
+          <span>{loadError}</span>
+          <button
+            type="button"
+            onClick={() => void refreshAll()}
+            className="rounded border border-red-300 bg-white px-3 py-1 text-xs font-medium text-red-700 hover:bg-red-100"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+      {actionError && (
+        <div
+          role="alert"
+          className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-xs text-red-800"
+        >
+          {actionError}
+        </div>
+      )}
+      {loading && !analytics && !loadError && (
+        <p className="mb-4 text-sm text-slate-500">Loading admin console...</p>
+      )}
       {analytics && (
         <div className="mb-6 grid gap-4 sm:grid-cols-4">
           <div className="rounded-lg border border-slate-200 bg-white p-4">

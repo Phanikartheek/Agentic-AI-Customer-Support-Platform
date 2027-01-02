@@ -101,7 +101,8 @@ Local endpoints:
 - `http://127.0.0.1:8000/docs` & `/openapi.json`
 - `http://127.0.0.1:9090/` (Prometheus) & `http://127.0.0.1:3000/` (Grafana)
 
-## Security & Known Limitations
-- **Free-Tier LLM Quotas:** Gemini Free API and OpenRouter `:free` (`50 RPD` / `20 RPM` uncredited) cannot sustain 10,000 daily production requests; local demo capacity is sized for **10 concurrent simulated users**.
-- **Monitoring Exposure:** `/metrics` and Prometheus are bound to `127.0.0.1` in `compose.full.yaml` without authentication for local observability; restrict to private VPC/internal networks or add reverse-proxy auth before any public deployment.
-- **Rate Limiting:** In-memory sliding-window rate limiting (`60 req/min` on `/api/v1/*`, `10 req/min` on `/api/v1/auth/*`) is per-process and resets on restart (Redis recommended for multi-worker production).
+## Security, Deployment Scope & Known Limitations
+- **Portfolio / Demo Release Scope:** SupportIQ is a production-oriented portfolio and demo release (`compose.full.yaml` bound to `127.0.0.1`). Public cloud hosting is not provisioned in this repository.
+- **Free-Tier LLM Quotas vs. Simulated Load:** Gemini Free API and OpenRouter `:free` (`50 RPD` / `20 RPM` uncredited) cannot sustain 10,000 daily production requests; local demo capacity is scoped to **10 simulated concurrent users** (verified concurrently with mocked LLM providers; real external provider throughput remains bounded by free-tier RPM/RPD quotas).
+- **Authenticated Monitoring:** `/metrics` requires either `METRICS_SCRAPE_TOKEN` Bearer authentication (used by Prometheus in `compose.full.yaml`) or an Admin JWT. Prometheus (`127.0.0.1:9090`) and Grafana (`127.0.0.1:3000`) are bound to loopback for local observability; place behind private VPC/reverse-proxy auth before any public deployment.
+- **Single-Worker Rate Limiting:** In-memory sliding-window rate limiting (`60 req/min` business APIs, `20 req/min` per-user AI chat, `10 req/min` per-IP auth) is single-process and resets on restart; replace with Redis-backed rate limiting before scaling to multiple Uvicorn workers.

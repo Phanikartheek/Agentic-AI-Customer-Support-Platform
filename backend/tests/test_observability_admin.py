@@ -18,13 +18,40 @@ from tests.test_database import _get_admin_db_url, _run_alembic, disposable_data
 
 
 def test_prometheus_metrics_endpoint_exposes_http_counters() -> None:
-    app = create_app(settings=Settings(_env_file=None, app_env="test"))
+    settings = Settings(
+        _env_file=None,
+        app_env="test",
+        jwt_secret_key="test-secret-key-for-metrics-auth-verification",
+        metrics_scrape_token="test-scrape-token-12345",
+    )
+    app = create_app(settings=settings)
+    admin_tok, _ = create_access_token(subject=str(uuid4()), role="admin", settings=settings)
+    cust_tok, _ = create_access_token(subject=str(uuid4()), role="customer", settings=settings)
     with TestClient(app) as client:
         assert client.get("/health").status_code == 200
-        metrics_resp = client.get("/metrics")
+        # Unauthenticated & invalid bearer token -> 401
+        assert client.get("/metrics").status_code == 401
+        assert (
+            client.get("/metrics", headers={"Authorization": "Bearer wrong-token"}).status_code
+            == 401
+        )
+        # Customer JWT -> 403
+        assert (
+            client.get("/metrics", headers={"Authorization": f"Bearer {cust_tok}"}).status_code
+            == 403
+        )
+        # Valid scrape token -> 200
+        metrics_resp = client.get(
+            "/metrics", headers={"Authorization": "Bearer test-scrape-token-12345"}
+        )
         assert metrics_resp.status_code == 200
         assert "supportiq_http_requests_total" in metrics_resp.text
         assert "supportiq_http_request_duration_seconds_sum" in metrics_resp.text
+        # Valid admin JWT -> 200
+        assert (
+            client.get("/metrics", headers={"Authorization": f"Bearer {admin_tok}"}).status_code
+            == 200
+        )
 
 
 def test_admin_endpoints_require_authentication() -> None:
@@ -271,8 +298,11 @@ def test_admin_analytics_empty_db_seeded_counts_rbac_and_metrics_postgres() -> N
                     "avg_latency_ms": 300.0,
                 }
 
-                # Verify /metrics does not leak tokens, passwords, or customer emails
-                metrics_text = (await client.get("/metrics")).text
+                # Verify /metrics requires auth and does not leak secrets or customer emails
+                assert (await client.get("/metrics")).status_code == 401
+                metrics_resp = await client.get("/metrics", headers=admin_hdr)
+                assert metrics_resp.status_code == 200
+                metrics_text = metrics_resp.text
                 assert admin_tok not in metrics_text
                 assert cust_tok not in metrics_text
                 assert cust_email not in metrics_text

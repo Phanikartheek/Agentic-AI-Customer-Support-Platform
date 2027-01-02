@@ -1,9 +1,10 @@
 """FastAPI application factory and entrypoint."""
 
+import hmac
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
 
@@ -14,7 +15,9 @@ from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging
 from app.core.metrics import metrics_registry
 from app.core.middleware import RequestLoggingMiddleware
+from app.core.permissions import RoleName
 from app.core.rate_limit import SlidingWindowRateLimiter
+from app.core.security import decode_access_token
 from app.db.session import create_db_engine, create_session_factory
 from app.llm.service import build_llm_providers
 
@@ -85,6 +88,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         max_requests=60,
         window_seconds=60,
     )
+    app.state.chat_rate_limiter = SlidingWindowRateLimiter(
+        max_requests=app_settings.chat_rate_limit_requests,
+        window_seconds=app_settings.chat_rate_limit_window_seconds,
+    )
 
     register_exception_handlers(app)
 
@@ -92,7 +99,44 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(api_v1_router)
 
     @app.get("/metrics", include_in_schema=False)
-    async def prometheus_metrics() -> PlainTextResponse:
+    async def prometheus_metrics(request: Request) -> PlainTextResponse:
+        auth_header = request.headers.get("Authorization", "")
+        if not auth_header.startswith("Bearer "):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Authentication credentials were required for metrics.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        token = auth_header.removeprefix("Bearer ").strip()
+        if not token:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Authentication credentials were required for metrics.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        scrape_secret = (
+            app_settings.metrics_scrape_token.get_secret_value()
+            if app_settings.metrics_scrape_token is not None
+            else None
+        )
+        if scrape_secret and hmac.compare_digest(token, scrape_secret):
+            return PlainTextResponse(
+                metrics_registry.render_prometheus(),
+                media_type="text/plain; version=0.0.4; charset=utf-8",
+            )
+        try:
+            payload = decode_access_token(token, app_settings)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid metrics authentication credentials.",
+                headers={"WWW-Authenticate": "Bearer"},
+            ) from exc
+        if payload.get("role") != RoleName.ADMIN:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Insufficient permissions to view metrics.",
+            )
         return PlainTextResponse(
             metrics_registry.render_prometheus(),
             media_type="text/plain; version=0.0.4; charset=utf-8",

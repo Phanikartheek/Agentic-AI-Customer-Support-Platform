@@ -905,3 +905,244 @@ def test_escalation_summary_quality_and_privacy_postgres(rbac_fixture) -> None:
         assert tkt_num in chat_txt
         assert "AI-Generated Summary" not in chat_txt
         assert "Recommended Next Action" not in chat_txt
+
+
+def test_chat_rate_limiting_postgres(rbac_fixture) -> None:
+    """Verify AUD-001 per-user chat rate limiting, Retry-After, recovery, and quota safety."""
+    import time
+
+    from sqlalchemy import func, select
+
+    from app.models import AIExecutionLog, Message
+
+    settings = rbac_fixture["settings"].model_copy(
+        update={
+            "llm_enabled": True,
+            "gemini_api_key": None,
+            "openrouter_api_key": None,
+            "chat_rate_limit_requests": 2,
+            "chat_rate_limit_window_seconds": 3,
+            "rag_min_relevance_score": 0.15,
+        }
+    )
+    tok = rbac_fixture["tokens"]
+    cust_a = {"Authorization": f"Bearer {tok['cust_a']}"}
+    cust_b = {"Authorization": f"Bearer {tok['cust_b']}"}
+
+    async def _counts() -> tuple[int, int]:
+        engine = create_db_engine(settings)
+        try:
+            async with create_session_factory(engine)() as db:
+                msgs = int(await db.scalar(select(func.count()).select_from(Message)) or 0)
+                logs = int(await db.scalar(select(func.count()).select_from(AIExecutionLog)) or 0)
+                return msgs, logs
+        finally:
+            await engine.dispose()
+
+    with TestClient(create_app(settings=settings)) as client:
+        c_a = client.post("/api/v1/conversations", json={}, headers=cust_a).json()["id"]
+        c_b = client.post("/api/v1/conversations", json={}, headers=cust_b).json()["id"]
+
+        for _ in range(2):
+            assert (
+                client.post(
+                    f"/api/v1/conversations/{c_a}/messages",
+                    json={"content": "Where is my order?"},
+                    headers=cust_a,
+                ).status_code
+                == 200
+            )
+
+        msgs_before, logs_before = asyncio.run(_counts())
+        r_limited = client.post(
+            f"/api/v1/conversations/{c_a}/messages",
+            json={"content": "Where is my order?"},
+            headers=cust_a,
+        )
+        assert r_limited.status_code == 429
+        assert int(r_limited.headers["Retry-After"]) >= 1
+
+        # Rejected request must not persist messages or invoke LLM
+        msgs_after, logs_after = asyncio.run(_counts())
+        assert msgs_after == msgs_before
+        assert logs_after == logs_before
+
+        # Independent customer B is unaffected
+        assert (
+            client.post(
+                f"/api/v1/conversations/{c_b}/messages",
+                json={"content": "Where is my order?"},
+                headers=cust_b,
+            ).status_code
+            == 200
+        )
+
+        # Recovery after 3s sliding window expires
+        time.sleep(3.2)
+        assert (
+            client.post(
+                f"/api/v1/conversations/{c_a}/messages",
+                json={"content": "Where is my order?"},
+                headers=cust_a,
+            ).status_code
+            == 200
+        )
+
+
+def test_concurrent_ten_users_isolation_and_duplicate_escalation_postgres(rbac_fixture) -> None:
+    """Simulate 10 concurrent users with mocked LLM, plus concurrent duplicate escalation."""
+    import json
+    from uuid import UUID
+
+    import httpx
+    from sqlalchemy import func, select
+
+    from app.core.security import create_access_token, hash_password
+    from app.llm.gateway import Completion
+    from app.models import Order, Ticket, User
+    from app.services.authorization_service import ensure_reference_roles
+
+    class _MockLLM:
+        name = "mock"
+        model_id = "mock-free"
+
+        async def complete(self, *, system: str, message: str, schema: dict) -> Completion:
+            if "human agent" in message.lower():
+                return Completion(
+                    payload=json.dumps(
+                        {
+                            "intent": "other",
+                            "human_requested": True,
+                            "refund_approval_requested": False,
+                            "uncertain": False,
+                        }
+                    )
+                )
+            if "order_tracking" in system:
+                return Completion(
+                    payload=json.dumps(
+                        {
+                            "intent": "order_tracking",
+                            "human_requested": False,
+                            "refund_approval_requested": False,
+                            "uncertain": False,
+                        }
+                    )
+                )
+            return Completion(
+                payload=json.dumps(
+                    {
+                        "customer_issue": "Customer requested human agent.",
+                        "verified_references": [],
+                        "verified_findings": "No transactional findings.",
+                        "actions_taken": "Ticket created.",
+                        "outstanding_and_next_action": "Follow up with customer.",
+                    }
+                )
+            )
+
+        async def aclose(self) -> None:
+            return None
+
+    settings = rbac_fixture["settings"].model_copy(
+        update={"llm_enabled": True, "chat_rate_limit_requests": 50}
+    )
+
+    async def _run() -> None:
+        engine = create_db_engine(settings)
+        users_info: list[tuple[str, str]] = []
+        try:
+            pw_hash = await asyncio.to_thread(hash_password, "SupportIQ!Pass123")
+            async with create_session_factory(engine).begin() as db:
+                roles = await ensure_reference_roles(db)
+                tag = uuid4().hex[:6].upper()
+                for idx in range(10):
+                    u = User(
+                        email=f"conc-{tag}-{idx}@example.com",
+                        password_hash=pw_hash,
+                        full_name=f"Concurrent User {idx}",
+                        role_id=roles["customer"].id,
+                        is_active=True,
+                    )
+                    db.add(u)
+                    await db.flush()
+                    ord_num = f"ORD-CONC-{tag}-{idx}"
+                    db.add(
+                        Order(
+                            order_number=ord_num,
+                            user_id=u.id,
+                            status="shipped",
+                            total_amount=100 + idx,
+                        )
+                    )
+                    tok, _ = create_access_token(
+                        subject=str(u.id), role="customer", settings=settings
+                    )
+                    users_info.append((tok, ord_num))
+        finally:
+            await engine.dispose()
+
+        app = create_app(settings=settings)
+        async with app.router.lifespan_context(app):
+            app.state.llm_primary = _MockLLM()
+            app.state.llm_fallback = _MockLLM()
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as ac:
+
+                async def _user_flow(idx: int, tok: str, ord_num: str) -> str:
+                    hdr = {"Authorization": f"Bearer {tok}"}
+                    c_res = await ac.post("/api/v1/conversations", json={}, headers=hdr)
+                    assert c_res.status_code == 201
+                    conv_id = c_res.json()["id"]
+                    m_res = await ac.post(
+                        f"/api/v1/conversations/{conv_id}/messages",
+                        json={"content": f"Track order {ord_num}"},
+                        headers=hdr,
+                    )
+                    assert m_res.status_code == 200
+                    return m_res.json()["assistant_message"]["content"]
+
+                replies = await asyncio.gather(
+                    *[_user_flow(i, t, o) for i, (t, o) in enumerate(users_info)]
+                )
+                for idx, (_, ord_num) in enumerate(users_info):
+                    assert ord_num in replies[idx]
+                    other_ord = users_info[(idx + 1) % 10][1]
+                    assert other_ord not in replies[idx]
+
+                # Concurrent duplicate escalation on one conversation -> only 1 active ticket
+                hdr0 = {"Authorization": f"Bearer {users_info[0][0]}"}
+                esc_conv = (await ac.post("/api/v1/conversations", json={}, headers=hdr0)).json()[
+                    "id"
+                ]
+                esc_res = await asyncio.gather(
+                    *[
+                        ac.post(
+                            f"/api/v1/conversations/{esc_conv}/messages",
+                            json={"content": "Connect me to a human agent."},
+                            headers=hdr0,
+                        )
+                        for _ in range(5)
+                    ]
+                )
+                assert all(r.status_code == 200 for r in esc_res)
+                assert all(r.json()["escalated"] is True for r in esc_res)
+                tkt_ids = {r.json()["ticket_id"] for r in esc_res if r.json()["ticket_id"]}
+                assert len(tkt_ids) == 1
+
+        check_engine = create_db_engine(settings)
+        try:
+            async with create_session_factory(check_engine)() as db:
+                cnt = int(
+                    await db.scalar(
+                        select(func.count())
+                        .select_from(Ticket)
+                        .where(Ticket.conversation_id == UUID(esc_conv))
+                    )
+                    or 0
+                )
+                assert cnt == 1
+        finally:
+            await check_engine.dispose()
+
+    asyncio.run(_run())

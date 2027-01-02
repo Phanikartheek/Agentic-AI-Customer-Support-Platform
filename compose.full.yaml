@@ -46,6 +46,12 @@ services:
 
   prometheus:
     image: prom/prometheus:v3.2.1
+    environment:
+      METRICS_SCRAPE_TOKEN: ${METRICS_SCRAPE_TOKEN:?Set METRICS_SCRAPE_TOKEN}
+    entrypoint:
+      - /bin/sh
+      - -c
+      - printf '%s' "$$METRICS_SCRAPE_TOKEN" > /tmp/metrics_token && exec /bin/prometheus --config.file=/etc/prometheus/prometheus.yml --storage.tsdb.path=/prometheus
     volumes:
       - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
     ports:

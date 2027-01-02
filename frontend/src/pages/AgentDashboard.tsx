@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 import { AppShell } from "../components/AppShell";
 import { apiRequest } from "../lib/api";
 import type { TicketDetail, TicketSummary } from "../lib/types";
@@ -63,6 +63,8 @@ export function AgentDashboard() {
   const [selected, setSelected] = useState<TicketDetail | null>(null);
   const [replyText, setReplyText] = useState("");
   const [resolutionNote, setResolutionNote] = useState("");
+  const [submittingAction, setSubmittingAction] = useState<"reply" | "resolve" | null>(null);
+  const submittingRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
 
   async function loadQueue() {
@@ -84,7 +86,9 @@ export function AgentDashboard() {
 
   async function handleReply(e: FormEvent) {
     e.preventDefault();
-    if (!selected || !replyText.trim()) return;
+    if (!selected || !replyText.trim() || submittingRef.current) return;
+    submittingRef.current = true;
+    setSubmittingAction("reply");
     setError(null);
     try {
       await apiRequest(`/api/v1/tickets/${selected.ticket_id}/replies`, {
@@ -96,12 +100,17 @@ export function AgentDashboard() {
       await loadQueue();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to send reply.");
+    } finally {
+      submittingRef.current = false;
+      setSubmittingAction(null);
     }
   }
 
   async function handleResolve(e: FormEvent) {
     e.preventDefault();
-    if (!selected || !resolutionNote.trim()) return;
+    if (!selected || !resolutionNote.trim() || submittingRef.current) return;
+    submittingRef.current = true;
+    setSubmittingAction("resolve");
     setError(null);
     try {
       await apiRequest(`/api/v1/tickets/${selected.ticket_id}/resolve`, {
@@ -113,6 +122,9 @@ export function AgentDashboard() {
       await loadQueue();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to resolve ticket.");
+    } finally {
+      submittingRef.current = false;
+      setSubmittingAction(null);
     }
   }
 
@@ -255,7 +267,11 @@ export function AgentDashboard() {
                 ))}
               </div>
 
-              {error && <p className="text-xs text-red-600">{error}</p>}
+              {error && (
+                <p role="alert" className="text-xs text-red-600">
+                  {error}
+                </p>
+              )}
 
               {selected.status !== "resolved" && (
                 <div className="space-y-3 border-t border-slate-200 pt-3">
@@ -263,30 +279,38 @@ export function AgentDashboard() {
                     <input
                       type="text"
                       value={replyText}
+                      disabled={submittingAction !== null}
                       onChange={(e) => setReplyText(e.target.value)}
                       placeholder="Write a customer-visible reply..."
-                      className="flex-1 rounded border border-slate-300 px-3 py-1.5 text-sm"
+                      className="flex-1 rounded border border-slate-300 px-3 py-1.5 text-sm disabled:bg-slate-100"
                     />
                     <button
                       type="submit"
-                      className="rounded bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white"
+                      disabled={submittingAction !== null}
+                      className="rounded bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white disabled:cursor-not-allowed disabled:opacity-50"
                     >
-                      Send Reply
+                      {submittingAction === "reply" ? "Sending..." : "Send Reply"}
                     </button>
                   </form>
+                  <p className="text-[11px] text-slate-500">
+                    Resolving posts the resolution summary as a customer-visible message and closes
+                    the ticket.
+                  </p>
                   <form onSubmit={handleResolve} className="flex gap-2">
                     <input
                       type="text"
                       value={resolutionNote}
+                      disabled={submittingAction !== null}
                       onChange={(e) => setResolutionNote(e.target.value)}
                       placeholder="Resolution summary (customer-visible)..."
-                      className="flex-1 rounded border border-slate-300 px-3 py-1.5 text-sm"
+                      className="flex-1 rounded border border-slate-300 px-3 py-1.5 text-sm disabled:bg-slate-100"
                     />
                     <button
                       type="submit"
-                      className="rounded bg-emerald-600 px-3 py-1.5 text-sm font-medium text-white"
+                      disabled={submittingAction !== null}
+                      className="rounded bg-emerald-600 px-3 py-1.5 text-sm font-medium text-white disabled:cursor-not-allowed disabled:opacity-50"
                     >
-                      Resolve Ticket
+                      {submittingAction === "resolve" ? "Resolving..." : "Resolve Ticket"}
                     </button>
                   </form>
                 </div>

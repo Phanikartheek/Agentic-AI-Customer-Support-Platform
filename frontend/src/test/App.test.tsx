@@ -433,4 +433,154 @@ describe("SupportIQ Frontend", () => {
     expect(screen.getByText("Headphones arrived cracked.")).toBeInTheDocument();
     expect(screen.getByText("Recommended Next Action")).toBeInTheDocument();
   });
+
+  it("handles AdminDashboard loading, API failure/retry, and AgentDashboard duplicate submission guard", async () => {
+    localStorage.setItem("supportiq_token", "admin-token");
+    let adminFail = true;
+    const adminFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/auth/me")) {
+        return new Response(
+          JSON.stringify({
+            id: "adm-1",
+            email: "marcus.admin@shopease.synthetic",
+            full_name: "Marcus",
+            role: "admin",
+            is_active: true,
+          }),
+          { status: 200 },
+        );
+      }
+      if (adminFail) {
+        return new Response(JSON.stringify({ error: { message: "Analytics unavailable" } }), {
+          status: 503,
+        });
+      }
+      if (url.endsWith("/api/v1/admin/analytics")) {
+        return new Response(
+          JSON.stringify({
+            total_conversations: 12,
+            escalated_conversations: 3,
+            escalation_rate: 0.25,
+            total_customer_messages: 30,
+            open_tickets: 2,
+            resolved_tickets: 1,
+            feedback_count: 5,
+            avg_feedback_rating: 0.8,
+            total_ai_executions: 20,
+            avg_ai_latency_ms: 410,
+            ai_failure_rate: 0.0,
+            fallback_rate: 0.05,
+            total_input_tokens: 1000,
+            total_output_tokens: 200,
+            providers: [{ provider: "gemini", count: 19, avg_latency_ms: 380 }],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/api/v1/knowledge/documents")) {
+        return new Response(JSON.stringify({ items: [] }), { status: 200 });
+      }
+      if (url.endsWith("/api/v1/admin/users")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url.endsWith("/api/v1/admin/ai-logs")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      return new Response("{}", { status: 404 });
+    });
+    vi.stubGlobal("fetch", adminFetch);
+
+    renderAt("/admin");
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Request failed (503)"));
+    adminFail = false;
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.getByText("12 (25.0%)")).toBeInTheDocument());
+
+    // AgentDashboard duplicate submission guard and failure recovery
+    localStorage.setItem("supportiq_token", "agent-token");
+    let replyPosts = 0;
+    let resolveReply!: (resp: Response) => void;
+    const agentFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/auth/me")) {
+        return new Response(
+          JSON.stringify({
+            id: "a-1",
+            email: "priya.agent@shopease.synthetic",
+            full_name: "Priya",
+            role: "agent",
+            is_active: true,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/api/v1/tickets?")) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                ticket_id: "tkt-dup-1",
+                ticket_number: "TKT-DUP-001",
+                category: "other",
+                status: "open",
+                priority: "high",
+                created_at: "2026-12-22T00:00:00Z",
+                resolved_at: null,
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/api/v1/tickets/tkt-dup-1")) {
+        return new Response(
+          JSON.stringify({
+            ticket_id: "tkt-dup-1",
+            ticket_number: "TKT-DUP-001",
+            category: "other",
+            status: "open",
+            priority: "high",
+            created_at: "2026-12-22T00:00:00Z",
+            resolved_at: null,
+            ai_summary: "[AI-Generated Summary — Verify Transcript]\nEscalation Reason: Test",
+            replies: [],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/api/v1/tickets/tkt-dup-1/replies") && init?.method === "POST") {
+        replyPosts += 1;
+        return await new Promise<Response>((res) => {
+          resolveReply = res;
+        });
+      }
+      return new Response("{}", { status: 404 });
+    });
+    vi.stubGlobal("fetch", agentFetch);
+
+    renderAt("/agent");
+    await waitFor(() => expect(screen.getByText("TKT-DUP-001")).toBeInTheDocument());
+    fireEvent.click(screen.getByText("TKT-DUP-001"));
+    await waitFor(() =>
+      expect(screen.getByPlaceholderText("Write a customer-visible reply...")).toBeInTheDocument(),
+    );
+
+    const replyInput = screen.getByPlaceholderText("Write a customer-visible reply...");
+    fireEvent.change(replyInput, { target: { value: "Investigating now." } });
+    const sendBtn = screen.getByRole("button", { name: "Send Reply" });
+    fireEvent.click(sendBtn);
+    fireEvent.click(sendBtn);
+    expect(replyPosts).toBe(1);
+    expect(screen.getByRole("button", { name: "Sending..." })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Resolve Ticket" })).toBeDisabled();
+
+    // Simulate failure -> controls re-enable and error alert is shown
+    resolveReply(
+      new Response(JSON.stringify({ error: { message: "Reply conflict" } }), { status: 409 }),
+    );
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Request failed (409)"));
+    expect(screen.getByRole("button", { name: "Send Reply" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Resolve Ticket" })).toBeEnabled();
+  });
 });

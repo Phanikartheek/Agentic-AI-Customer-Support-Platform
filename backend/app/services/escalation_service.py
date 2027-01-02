@@ -117,6 +117,8 @@ async def create_or_get_escalation_ticket(
     actions_taken: list[str] | None = None,
 ) -> tuple[Ticket, bool]:
     """Create a support ticket for a conversation or return existing active ticket."""
+    # Serialize concurrent escalations on the same conversation without row-lock deadlocks.
+    await db.execute(select(func.pg_advisory_xact_lock(func.hashtext(str(conversation.id)))))
     existing = await db.scalar(
         select(Ticket)
         .where(

@@ -90,7 +90,12 @@ test.describe("SupportIQ Full-Stack E2E Verification", () => {
 
     // Chat tab: RAG policy question + citation/feedback + multi-turn + refresh persistence
     await page.getByRole("button", { name: "AI Assistant" }).click();
-    await page.getByRole("button", { name: "+ New Conversation" }).click();
+    await Promise.all([
+      page.waitForResponse(
+        (r) => r.url().endsWith("/api/v1/conversations") && r.request().method() === "POST",
+      ),
+      page.getByRole("button", { name: "+ New Conversation" }).click(),
+    ]);
     const chatInput = page.locator('input[placeholder="Type your message..."]');
 
     await chatInput.fill("What is the return window for electronics?");
