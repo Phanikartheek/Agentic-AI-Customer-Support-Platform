@@ -492,7 +492,7 @@ describe("SupportIQ Frontend", () => {
     vi.stubGlobal("fetch", adminFetch);
 
     renderAt("/admin");
-    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Request failed (503)"));
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Analytics unavailable"));
     adminFail = false;
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(screen.getByText("12 (25.0%)")).toBeInTheDocument());
@@ -579,8 +579,127 @@ describe("SupportIQ Frontend", () => {
     resolveReply(
       new Response(JSON.stringify({ error: { message: "Reply conflict" } }), { status: 409 }),
     );
-    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Request failed (409)"));
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Reply conflict"));
     expect(screen.getByRole("button", { name: "Send Reply" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Resolve Ticket" })).toBeEnabled();
+  });
+
+  it("preserves session on network/5xx outage, recovers on Retry Session, blocks cached role spoofing, and ignores stale retry after logout", async () => {
+    // 1. Tampered cached user role cannot mount AdminDashboard before /auth/me resolves
+    localStorage.setItem("supportiq_token", "cust-token");
+    localStorage.setItem(
+      "supportiq_user",
+      JSON.stringify({
+        id: "u-1",
+        email: "maya@shopease.synthetic",
+        full_name: "Maya",
+        role: "admin",
+        is_active: true,
+      }),
+    );
+
+    let mode: "network_err" | "503" | "401" | "ok_customer" | "ok_admin" | "slow_retry" =
+      "network_err";
+    let authMeCalls = 0;
+    let resolveSlowMe!: (r: Response) => void;
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/auth/me")) {
+        authMeCalls += 1;
+        if (mode === "network_err") throw new TypeError("Failed to fetch");
+        if (mode === "503") return new Response("{}", { status: 503 });
+        if (mode === "401") return new Response("{}", { status: 401 });
+        if (mode === "slow_retry") {
+          return await new Promise<Response>((res) => {
+            resolveSlowMe = res;
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            id: "u-1",
+            email: "user@shopease.synthetic",
+            full_name: mode === "ok_admin" ? "Marcus" : "Maya",
+            role: mode === "ok_admin" ? "admin" : "customer",
+            is_active: true,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/api/v1/admin/")) {
+        return new Response("{}", { status: 403 });
+      }
+      if (url.includes("/api/v1/conversations") || url.includes("/api/v1/orders") || url.includes("/api/v1/tickets")) {
+        return new Response(JSON.stringify({ items: [] }), { status: 200 });
+      }
+      return new Response("{}", { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    // Network failure on /admin preserves token and shows outage screen (AdminDashboard never mounts)
+    renderAt("/admin");
+    await waitFor(() =>
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "SupportIQ is temporarily unable to connect to the server. Your session has been preserved. Please try again.",
+      ),
+    );
+    expect(localStorage.getItem("supportiq_token")).toBe("cust-token");
+    expect(screen.queryByText("Admin & Observability Console")).not.toBeInTheDocument();
+
+    // HTTP 503 on Retry Session also preserves token; rapid double-click triggers only 1 request
+    mode = "503";
+    const callsBeforeRetry = authMeCalls;
+    const retryBtn = screen.getByRole("button", { name: "Retry Session" });
+    fireEvent.click(retryBtn);
+    fireEvent.click(retryBtn);
+    expect(authMeCalls - callsBeforeRetry).toBe(1);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Retry Session" })).toBeEnabled());
+    expect(localStorage.getItem("supportiq_token")).toBe("cust-token");
+
+    // Recovery returns verified customer role -> redirects tampered admin path to /customer
+    mode = "ok_customer";
+    fireEvent.click(screen.getByRole("button", { name: "Retry Session" }));
+    await waitFor(() => expect(screen.getByText("Customer Support Portal")).toBeInTheDocument());
+
+    // Logout during in-flight Retry Session ignores stale response
+    mode = "slow_retry";
+    localStorage.setItem("supportiq_token", "admin-token");
+    renderAt("/admin");
+    // Initial mount hits slow_retry; click Sign Out? Wait: during initializing, let's test unavailable -> slow_retry -> Sign Out
+    resolveSlowMe(new Response("{}", { status: 500 }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Retry Session" })).toBeEnabled());
+    mode = "slow_retry";
+    fireEvent.click(screen.getByRole("button", { name: "Retry Session" }));
+    fireEvent.click(screen.getByRole("button", { name: "Sign Out" }));
+    await waitFor(() => expect(screen.getByText("Sign in to ShopEase Support")).toBeInTheDocument());
+    resolveSlowMe(
+      new Response(
+        JSON.stringify({
+          id: "adm-1",
+          email: "marcus@shopease.synthetic",
+          full_name: "Marcus",
+          role: "admin",
+          is_active: true,
+        }),
+        { status: 200 },
+      ),
+    );
+    await waitFor(() => expect(screen.getByText("Sign in to ShopEase Support")).toBeInTheDocument());
+    expect(localStorage.getItem("supportiq_token")).toBeNull();
+
+    // Expired token (401) clears credentials and redirects to /login
+    mode = "401";
+    localStorage.setItem("supportiq_token", "expired-jwt");
+    renderAt("/admin");
+    await waitFor(() => expect(screen.getByText("Sign in to ShopEase Support")).toBeInTheDocument());
+    expect(localStorage.getItem("supportiq_token")).toBeNull();
+
+    // Ordinary 403 on an endpoint does NOT log out authenticated admin
+    mode = "ok_admin";
+    localStorage.setItem("supportiq_token", "valid-admin-jwt");
+    renderAt("/admin");
+    await waitFor(() => expect(screen.getByText("Admin & Observability Console")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Request failed (403)"));
+    expect(localStorage.getItem("supportiq_token")).toBe("valid-admin-jwt");
   });
 });

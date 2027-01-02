@@ -16,6 +16,31 @@ export interface TokenResponse {
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000";
 
+export class ApiError extends Error {
+  status: number | null;
+  isNetworkError: boolean;
+  isAborted: boolean;
+
+  constructor(
+    message: string,
+    status: number | null = null,
+    isNetworkError = false,
+    isAborted = false,
+  ) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.isNetworkError = isNetworkError;
+    this.isAborted = isAborted;
+  }
+}
+
+let unauthorizedHandler: (() => void) | null = null;
+
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  unauthorizedHandler = handler;
+}
+
 export function getStoredToken(): string | null {
   return localStorage.getItem("supportiq_token");
 }
@@ -52,19 +77,31 @@ export async function apiRequest<T>(
   if (token) {
     headers["Authorization"] = `Bearer ${token}`;
   }
-  const res = await fetch(`${API_BASE}${path}`, { ...options, headers });
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}${path}`, { ...options, headers });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      throw new ApiError("Request was cancelled.", null, false, true);
+    }
+    throw new ApiError("Unable to connect to the server.", null, true, false);
+  }
+
   if (res.status === 401) {
     clearStoredAuth();
+    if (token && unauthorizedHandler) {
+      unauthorizedHandler();
+    }
   }
   if (!res.ok) {
     let msg = `Request failed (${res.status})`;
     try {
       const err = await res.json();
-      msg = err.detail || err.message || msg;
+      msg = err?.error?.message || err?.detail || err?.message || msg;
     } catch {
       // ignore non-json
     }
-    throw new Error(msg);
+    throw new ApiError(msg, res.status, false, false);
   }
   return (await res.json()) as T;
 }
