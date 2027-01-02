@@ -13,6 +13,7 @@ class Classification(BaseModel):
     intent: Literal[
         "order_tracking",
         "refund_status",
+        "ticket_status",
         "return_policy",
         "delivery_info",
         "product_info",
@@ -40,6 +41,7 @@ Understand English, Telugu, Romanized Telugu, and mixed-language queries.
 Intent rules:
 - order_tracking: order location, tracking, or shipment status.
 - refund_status: checking refund status or settlement timing (not an approval request).
+- ticket_status: checking support ticket status, details, or resolution updates (e.g. TKT-*).
 - return_policy: return eligibility, return rules, or how to return an item.
 - delivery_info: shipping speed, delivery timelines, or delivery charges.
 - product_info: product specifications, features, stock, or compatibility questions.

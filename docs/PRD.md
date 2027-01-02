@@ -1,8 +1,7 @@
 # SupportIQ — Product Requirements Document (PRD)
 
-> **Project:** SupportIQ — Agentic AI Customer Support Platform (Fictional Client: ShopEase)  
-> **Module:** Module 1 — Planning & Architecture  
-> **Status:** Planned (No application code implemented yet)  
+> **Project:** SupportIQ — Agentic AI Customer Support Platform (Fictional Client: ShopEase)
+> **Document Role:** Historical Module 1 Planning Blueprint (Implementation complete in `v1.0.0` / `v1.1.0`; see [README.md](../README.md) and [TESTING_AND_VERIFICATION.md](./TESTING_AND_VERIFICATION.md) for current implemented state)
 > **Related Docs:** [BUSINESS_PROBLEM.md](./BUSINESS_PROBLEM.md) | [AI_FEASIBILITY.md](./AI_FEASIBILITY.md) | [HLD.md](./HLD.md) | [API_CONTRACTS.md](./API_CONTRACTS.md)
 
 ---

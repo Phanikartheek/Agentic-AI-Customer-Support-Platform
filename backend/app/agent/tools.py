@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
-from app.models import Order, OrderItem, Product, Refund
+from app.models import Order, OrderItem, Product, Refund, Ticket, TicketMessage
 from app.rag.service import build_embedding_provider, format_citations, retrieve_chunks
 from app.services.policy import add_business_days, return_check
 
@@ -66,6 +66,40 @@ async def tool_check_refund(
     }
 
 
+async def tool_check_ticket(
+    db: AsyncSession, *, user_id: uuid.UUID, ticket_number: str
+) -> dict[str, Any]:
+    """Fetch owner-scoped customer-visible ticket status and latest reply."""
+    ticket = await db.scalar(
+        select(Ticket).where(Ticket.ticket_number == ticket_number, Ticket.user_id == user_id)
+    )
+    if ticket is None:
+        return {"found": False, "ticket_number": ticket_number}
+
+    replies = (
+        await db.scalars(
+            select(TicketMessage)
+            .where(TicketMessage.ticket_id == ticket.id)
+            .order_by(TicketMessage.created_at.asc(), TicketMessage.id.asc())
+        )
+    ).all()
+    latest = replies[-1] if replies else None
+    return {
+        "found": True,
+        "ticket_id": str(ticket.id),
+        "ticket_number": ticket.ticket_number,
+        "category": ticket.category,
+        "status": ticket.status,
+        "priority": ticket.priority,
+        "created_at": ticket.created_at.isoformat(),
+        "resolved_at": ticket.resolved_at.isoformat() if ticket.resolved_at else None,
+        "reply_count": len(replies),
+        "latest_reply": (
+            {"sender_role": latest.sender_role, "content": latest.content} if latest else None
+        ),
+    }
+
+
 async def tool_check_return_eligibility(
     db: AsyncSession,
     *,
@@ -85,6 +119,7 @@ async def tool_check_return_eligibility(
             select(OrderItem, Product)
             .join(Product, Product.id == OrderItem.product_id)
             .where(OrderItem.order_id == order.id)
+            .order_by(OrderItem.id)
         )
     ).all()
     if not rows:
@@ -146,4 +181,13 @@ async def tool_search_knowledge(
         "latency_ms": latency_ms,
         "citations": format_citations(chunks),
         "excerpts": [c.content for c in chunks],
+        "chunks": [
+            {
+                "document_id": str(c.document_id),
+                "title": c.title,
+                "version": c.version,
+                "content": c.content,
+            }
+            for c in chunks
+        ],
     }

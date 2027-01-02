@@ -37,6 +37,9 @@ class Settings(BaseSettings):
     jwt_access_token_expire_minutes: int = Field(default=60, ge=1, le=1440)
     auth_rate_limit_requests: int = Field(default=10, ge=1, le=1000)
     auth_rate_limit_window_seconds: int = Field(default=60, ge=1, le=3600)
+    chat_rate_limit_requests: int = Field(default=20, ge=1, le=1000)
+    chat_rate_limit_window_seconds: int = Field(default=60, ge=1, le=3600)
+    metrics_scrape_token: SecretStr | None = Field(default=None)
     llm_enabled: bool = Field(default=False)
     llm_primary_provider: str = Field(default="gemini", pattern="^(gemini|openrouter)$")
     llm_fallback_provider: str = Field(default="openrouter", pattern="^(gemini|openrouter)$")
@@ -66,7 +69,7 @@ class Settings(BaseSettings):
             raise ValueError("OPENROUTER_MODEL_ID must be 'openrouter/free' or end with ':free'.")
         return cleaned
 
-    @field_validator("gemini_api_key", "openrouter_api_key", mode="before")
+    @field_validator("gemini_api_key", "openrouter_api_key", "metrics_scrape_token", mode="before")
     @classmethod
     def normalize_optional_secret(cls, value: str | SecretStr | None) -> str | SecretStr | None:
         if value is None:

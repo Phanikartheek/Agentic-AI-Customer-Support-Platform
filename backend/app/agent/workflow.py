@@ -11,16 +11,42 @@ from app.agent.entities import ExtractedEntities, extract_entities
 from app.agent.tools import (
     tool_check_refund,
     tool_check_return_eligibility,
+    tool_check_ticket,
     tool_search_knowledge,
     tool_track_order,
 )
 from app.core.config import Settings
 from app.llm.gateway import Classification, Decision, Provider
-from app.llm.service import classify_customer_message
+from app.llm.service import classify_customer_message, synthesize_grounded_answer
 
 _MAX_STEPS = 5
 _ORDER_IN_TEXT_RE = re.compile(r"\bORD-[A-Z0-9-]{3,32}\b", re.IGNORECASE)
 _REFUND_IN_TEXT_RE = re.compile(r"\bREF-[A-Z0-9-]{3,32}\b", re.IGNORECASE)
+_TICKET_IN_TEXT_RE = re.compile(r"\bTKT-[A-Z0-9-]{3,32}\b", re.IGNORECASE)
+_TICKET_CONTEXT_RE = re.compile(
+    r"\b(it|this|that|ticket|resolved|status|update|progress|closed|replied)\b",
+    re.IGNORECASE,
+)
+_ORDER_ANAPHORA_RE = re.compile(
+    r"\b(it|this|that|my order|the order|my item|the item|"
+    r"my product|the product|purchase|package|shipment)\b",
+    re.IGNORECASE,
+)
+_GENERAL_POLICY_RE = re.compile(
+    r"\b(policy|policies|general|overview|rules?|window|electronics|books?|clothing|footwear|digital)\b",
+    re.IGNORECASE,
+)
+
+
+def _should_check_order_return(message: str, entities: ExtractedEntities) -> bool:
+    """Return True only when a return query targets a specific order rather than general policy."""
+    if not entities.order_number:
+        return False
+    if not entities.resolved_from_history:
+        return True
+    if _GENERAL_POLICY_RE.search(message):
+        return False
+    return bool(_ORDER_ANAPHORA_RE.search(message))
 
 
 @dataclass(frozen=True)
@@ -60,6 +86,15 @@ def _heuristic_intent(message: str, entities: ExtractedEntities) -> Classificati
             refund_approval_requested=refund_approve,
             uncertain=False,
         )
+    if (entities.ticket_number and not entities.ticket_resolved_from_history) or (
+        "ticket" in lower or "tkt-" in lower
+    ):
+        return Classification(
+            intent="ticket_status",
+            human_requested=human_req,
+            refund_approval_requested=False,
+            uncertain=False,
+        )
     if "return" in lower:
         return Classification(
             intent="return_policy",
@@ -96,8 +131,42 @@ def _heuristic_intent(message: str, entities: ExtractedEntities) -> Classificati
     )
 
 
-def validate_agent_reply(reply: str, *, allowed_orders: set[str], allowed_refunds: set[str]) -> str:
-    """Ensure reply never cites unverified order or refund identifiers."""
+def _extractive_fallback_answer(
+    query: str, citations: list[dict[str, Any]], excerpts: list[str]
+) -> tuple[str, list[dict[str, Any]]]:
+    """Build a concise, deterministic answer when LLM synthesis is unavailable."""
+    top_cit = citations[0]
+    top_excerpt = excerpts[0]
+    lower_q = query.lower()
+    if any(k in lower_q for k in ("general", "overview", "complete", "explain")):
+        return (
+            f"{top_excerpt} (Source: {top_cit['title']} v{top_cit['version']})",
+            [top_cit],
+        )
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", top_excerpt) if s.strip()]
+    q_terms = {
+        t.strip(".,?!:;()[]\"'").lower() for t in query.split() if len(t.strip(".,?!:;()[]\"'")) > 2
+    }
+    if sentences and q_terms:
+        scored = sorted(
+            sentences,
+            key=lambda s: sum(1 for t in q_terms if t in s.lower()),
+            reverse=True,
+        )
+        best = scored[0]
+        if sum(1 for t in q_terms if t in best.lower()) > 0:
+            return f"{best} (Source: {top_cit['title']} v{top_cit['version']})", [top_cit]
+    return f"{top_excerpt} (Source: {top_cit['title']} v{top_cit['version']})", [top_cit]
+
+
+def validate_agent_reply(
+    reply: str,
+    *,
+    allowed_orders: set[str],
+    allowed_refunds: set[str],
+    allowed_tickets: set[str] | None = None,
+) -> str:
+    """Ensure reply never cites unverified order, refund, or ticket identifiers."""
     for found_ord in _ORDER_IN_TEXT_RE.findall(reply):
         if found_ord.upper() not in allowed_orders:
             return (
@@ -110,7 +179,20 @@ def validate_agent_reply(reply: str, *, allowed_orders: set[str], allowed_refund
                 "I could not verify that refund identifier safely. "
                 "Please double-check your refund number or request a human agent."
             )
+    valid_tickets = allowed_tickets or set()
+    for found_tkt in _TICKET_IN_TEXT_RE.findall(reply):
+        if found_tkt.upper() not in valid_tickets:
+            return (
+                "I could not verify that support ticket identifier safely. "
+                "Please double-check your ticket number or view your Tickets tab."
+            )
     return reply
+
+
+def _is_meaningless_input(message: str) -> bool:
+    """Return True for empty, whitespace-only, or punctuation/symbol-only inputs."""
+    stripped = message.strip()
+    return not stripped or not any(ch.isalnum() for ch in stripped)
 
 
 async def run_support_agent(
@@ -126,10 +208,23 @@ async def run_support_agent(
     fallback_provider: Provider | None = None,
 ) -> AgentOutcome:
     """Execute bounded stateful workflow: validate -> classify -> extract -> tool -> validate."""
+    if _is_meaningless_input(message):
+        return AgentOutcome(
+            reply=(
+                "Please enter a valid question or message so I can help you with your "
+                "order, refund, ticket, or policy inquiry."
+            ),
+            intent="other",
+            escalate=False,
+            steps_executed=0,
+            llm_decision=None,
+        )
+
     steps = 0
     executed_tools: set[str] = set()
     allowed_orders: set[str] = set()
     allowed_refunds: set[str] = set()
+    allowed_tickets: set[str] = set()
 
     # Step 1: Extract entities (current + conversation history)
     steps += 1
@@ -204,8 +299,89 @@ async def run_support_agent(
         )
 
     # Step 4: Route to authorized transactional tool or RAG knowledge base
+    is_ticket_query = (
+        classification.intent == "ticket_status"
+        or (entities.ticket_number is not None and not entities.ticket_resolved_from_history)
+        or (
+            entities.ticket_number is not None
+            and entities.ticket_resolved_from_history
+            and classification.intent == "other"
+            and bool(_TICKET_CONTEXT_RE.search(message))
+            and not bool(_GENERAL_POLICY_RE.search(message))
+        )
+    )
+    if is_ticket_query:
+        clarification_reply = (
+            "Please provide your support ticket number (found in your Tickets tab) "
+            "so I can check its status."
+        )
+        if not entities.ticket_number:
+            return AgentOutcome(
+                reply=clarification_reply,
+                intent="ticket_status",
+                steps_executed=steps,
+                llm_decision=llm_decision,
+            )
+        if "check_ticket" not in executed_tools and steps < _MAX_STEPS:
+            executed_tools.add("check_ticket")
+            steps += 1
+            data = await tool_check_ticket(
+                db, user_id=user_id, ticket_number=entities.ticket_number
+            )
+            if not data["found"]:
+                if entities.ticket_resolved_from_history:
+                    return AgentOutcome(
+                        reply=clarification_reply,
+                        intent="ticket_status",
+                        tool_used="check_ticket",
+                        steps_executed=steps,
+                        llm_decision=llm_decision,
+                    )
+                return AgentOutcome(
+                    reply=(
+                        "I could not find that support ticket under your account. "
+                        "Please verify the ticket number or check the Tickets tab."
+                    ),
+                    intent="ticket_status",
+                    tool_used="check_ticket",
+                    steps_executed=steps,
+                    llm_decision=llm_decision,
+                )
+            allowed_tickets.add(data["ticket_number"].upper())
+            latest_reply = data.get("latest_reply")
+            if latest_reply:
+                for ord_id in _ORDER_IN_TEXT_RE.findall(latest_reply["content"]):
+                    allowed_orders.add(ord_id.upper())
+                for ref_id in _REFUND_IN_TEXT_RE.findall(latest_reply["content"]):
+                    allowed_refunds.add(ref_id.upper())
+            resolved_part = (
+                f" Resolved on {data['resolved_at'][:10]}." if data["resolved_at"] else ""
+            )
+            latest_part = (
+                f" Latest {latest_reply['sender_role']} update: {latest_reply['content']}"
+                if latest_reply
+                else ""
+            )
+            reply = validate_agent_reply(
+                f"Ticket {data['ticket_number']} ({data['category']}, "
+                f"priority: {data['priority']}) is currently '{data['status']}'."
+                f"{resolved_part}{latest_part}",
+                allowed_orders=allowed_orders,
+                allowed_refunds=allowed_refunds,
+                allowed_tickets=allowed_tickets,
+            )
+            return AgentOutcome(
+                reply=reply,
+                intent="ticket_status",
+                tool_used="check_ticket",
+                steps_executed=steps,
+                llm_decision=llm_decision,
+            )
+
     if classification.intent == "order_tracking" or (
-        entities.order_number and classification.intent not in {"return_policy", "refund_status"}
+        entities.order_number
+        and not entities.resolved_from_history
+        and classification.intent not in {"return_policy", "refund_status"}
     ):
         if not entities.order_number:
             return AgentOutcome(
@@ -326,7 +502,7 @@ async def run_support_agent(
 
     if (
         classification.intent == "return_policy"
-        and entities.order_number
+        and _should_check_order_return(message, entities)
         and "check_return" not in executed_tools
         and steps < _MAX_STEPS
     ):
@@ -370,20 +546,66 @@ async def run_support_agent(
             llm_decision=llm_decision,
         )
 
-    # Step 5: Policy / FAQ / Product RAG search
+    # Step 5: Policy / FAQ / Product RAG search + grounded answer synthesis
     if "search_knowledge" not in executed_tools and steps < _MAX_STEPS:
         executed_tools.add("search_knowledge")
         steps += 1
         rag = await tool_search_knowledge(db, settings=settings, query=message)
         if rag["found"]:
-            top_citation = rag["citations"][0]
+            synth_excerpts = rag.get("chunks") or [
+                {
+                    "document_id": c["document_id"],
+                    "title": c["title"],
+                    "version": c["version"],
+                    "content": txt,
+                }
+                for c, txt in zip(rag["citations"], rag["excerpts"], strict=False)
+            ]
+            grounded, _ = await synthesize_grounded_answer(
+                message,
+                excerpts=synth_excerpts,
+                settings=settings,
+                primary=primary_provider,
+                fallback=fallback_provider,
+                db=db,
+                conversation_id=conversation_id,
+                request_id=request_id,
+            )
+            if grounded is not None:
+                if not grounded.supported:
+                    return AgentOutcome(
+                        reply=(
+                            "I do not have enough verified information to answer that confidently. "
+                            "I have escalated this conversation to a human support agent."
+                        ),
+                        intent=classification.intent,
+                        escalate=True,
+                        escalation_reason="Retrieved knowledge did not support customer query.",
+                        escalation_priority="medium",
+                        steps_executed=steps,
+                        llm_decision=llm_decision,
+                    )
+                cited_set = set(grounded.cited_doc_ids)
+                used_citations = (
+                    [c for c in rag["citations"] if c["document_id"] in cited_set]
+                    if cited_set
+                    else [rag["citations"][0]]
+                )
+                return AgentOutcome(
+                    reply=grounded.answer,
+                    intent=classification.intent,
+                    citations=used_citations,
+                    tool_used="search_knowledge",
+                    steps_executed=steps,
+                    llm_decision=llm_decision,
+                )
+            fallback_reply, fallback_cits = _extractive_fallback_answer(
+                message, rag["citations"], rag["excerpts"]
+            )
             return AgentOutcome(
-                reply=(
-                    f"{rag['excerpts'][0]} "
-                    f"(Source: {top_citation['title']} v{top_citation['version']})"
-                ),
+                reply=fallback_reply,
                 intent=classification.intent,
-                citations=rag["citations"],
+                citations=fallback_cits,
                 tool_used="search_knowledge",
                 steps_executed=steps,
                 llm_decision=llm_decision,

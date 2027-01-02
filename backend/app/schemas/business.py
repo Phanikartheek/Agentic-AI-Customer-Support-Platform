@@ -141,8 +141,13 @@ class TicketMessageResponse(BaseModel):
     created_at: datetime
 
 
-class TicketDetailResponse(TicketSummaryResponse):
-    """Detailed ticket view including AI summary and chronological replies."""
+class CustomerTicketDetailResponse(TicketSummaryResponse):
+    """Customer-facing ticket view excluding internal AI escalation summary."""
+
+    replies: list[TicketMessageResponse]
+
+
+class TicketDetailResponse(CustomerTicketDetailResponse):
+    """Staff ticket view including internal AI summary and chronological replies."""
 
     ai_summary: str
-    replies: list[TicketMessageResponse]

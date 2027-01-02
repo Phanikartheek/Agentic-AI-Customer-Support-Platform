@@ -157,6 +157,105 @@ def test_stop_word_filtering_and_min_relevance_threshold_015() -> None:
     assert relevant[0].combined_score >= 0.15
 
 
+def test_subject_filtering_blocks_unrelated_shared_keyword_and_deduplicates_citations() -> None:
+    doc_a = uuid.uuid4()
+    doc_b = uuid.uuid4()
+    warranty_chunk = RetrievedChunk(
+        chunk_id=uuid.uuid4(),
+        document_id=doc_a,
+        title="ShopEase Product Care and Warranty FAQ",
+        doc_type="product_info",
+        version=1,
+        chunk_index=0,
+        content="Electronics include manufacturer warranty details on the specification sheet.",
+        semantic_score=0.35,
+        lexical_score=0.20,
+        combined_score=0.0,
+    )
+    # Out-of-domain subject ("lunar", "rover") must not match solely on "warranty"/"policy"
+    assert (
+        rerank_candidates(
+            "What is your lunar rover warranty policy?",
+            [warranty_chunk],
+            min_score=0.15,
+        )
+        == []
+    )
+
+    # format_citations deduplicates by document_id and drops tangential <70%-of-top chunks
+    c1 = RetrievedChunk(
+        chunk_id=uuid.uuid4(),
+        document_id=doc_a,
+        title="Gift Wrapping Policy",
+        doc_type="policy",
+        version=1,
+        chunk_index=0,
+        content="Gift wrapping costs ₹49 per eligible physical item.",
+        semantic_score=0.90,
+        lexical_score=0.80,
+        combined_score=0.85,
+    )
+    c1_dup = RetrievedChunk(
+        chunk_id=uuid.uuid4(),
+        document_id=doc_a,
+        title="Gift Wrapping Policy",
+        doc_type="policy",
+        version=1,
+        chunk_index=1,
+        content="Maximum personalized gift message length is 150 characters.",
+        semantic_score=0.80,
+        lexical_score=0.60,
+        combined_score=0.72,
+    )
+    c_tangential = RetrievedChunk(
+        chunk_id=uuid.uuid4(),
+        document_id=doc_b,
+        title="Unrelated Shipping",
+        doc_type="shipping_info",
+        version=1,
+        chunk_index=0,
+        content="Standard delivery takes 3 to 5 business days.",
+        semantic_score=0.30,
+        lexical_score=0.10,
+        combined_score=0.35,
+    )
+    cits = format_citations([c1, c1_dup, c_tangential])
+    assert len(cits) == 1
+    assert cits[0]["title"] == "Gift Wrapping Policy"
+
+    # Equivalent duplicate FAQ document is deduplicated even with high score
+    doc_dup = uuid.uuid4()
+    c_equiv = RetrievedChunk(
+        chunk_id=uuid.uuid4(),
+        document_id=doc_dup,
+        title="Gift Wrapping FAQ — Demo Test",
+        doc_type="faq",
+        version=1,
+        chunk_index=0,
+        content="Gift wrapping costs ₹49 per eligible physical item at checkout.",
+        semantic_score=0.88,
+        lexical_score=0.78,
+        combined_score=0.83,
+    )
+    assert len(format_citations([c1, c_equiv])) == 1
+
+    # Genuinely distinct supporting doc >= 85% of top score IS preserved
+    doc_c = uuid.uuid4()
+    c_distinct = RetrievedChunk(
+        chunk_id=uuid.uuid4(),
+        document_id=doc_c,
+        title="Return Policy",
+        doc_type="return_policy",
+        version=1,
+        chunk_index=0,
+        content="Electronics have a 7-day return window from actual delivery.",
+        semantic_score=0.85,
+        lexical_score=0.75,
+        combined_score=0.78,
+    )
+    assert len(format_citations([c1, c_distinct])) == 2
+
+
 def test_corpus_and_offline_retrieval_evaluation() -> None:
     assert len(SHOPEASE_KNOWLEDGE_DOCUMENTS) >= 6
     metrics = asyncio.run(

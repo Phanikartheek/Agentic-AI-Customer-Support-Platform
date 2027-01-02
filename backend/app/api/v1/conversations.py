@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.workflow import run_support_agent
 from app.core.config import Settings, get_settings
+from app.core.rate_limit import SlidingWindowRateLimiter
 from app.db.session import get_db
 from app.dependencies.authorization import require_customer
 from app.models.conversation import Conversation, Feedback, Message
@@ -101,9 +102,10 @@ async def get_conversation_detail(
     )
     if conv is None:
         raise HTTPException(status_code=404, detail="Conversation not found.")
-    msgs = (
-        await db.scalars(
-            select(Message)
+    rows = (
+        await db.execute(
+            select(Message, Feedback.rating)
+            .outerjoin(Feedback, Feedback.message_id == Message.id)
             .where(Message.conversation_id == conv.id)
             .order_by(Message.created_at.asc())
         )
@@ -120,9 +122,10 @@ async def get_conversation_detail(
                 sender_type=m.sender_type,
                 content=m.content,
                 citations=m.citations_json,
+                feedback_rating=rating,
                 created_at=m.created_at,
             )
-            for m in msgs
+            for m, rating in rows
         ],
     )
 
@@ -144,6 +147,12 @@ async def send_chat_message(
     )
     if conv is None:
         raise HTTPException(status_code=404, detail="Conversation not found.")
+
+    chat_limiter: SlidingWindowRateLimiter | None = getattr(
+        request.app.state, "chat_rate_limiter", None
+    )
+    if chat_limiter is not None:
+        chat_limiter.check(f"chat:{user.id}")
 
     if payload.client_message_uuid is not None:
         dup = await db.scalar(
@@ -202,6 +211,15 @@ async def send_chat_message(
     ticket_id = None
     ticket_number = None
     if outcome.escalate:
+        verified_findings = (
+            [f"Tool '{outcome.tool_used}' executed: {outcome.reply}"] if outcome.tool_used else []
+        )
+        actions_taken = [
+            f"Ran tool '{outcome.tool_used}'."
+            if outcome.tool_used
+            else "Assessed customer request.",
+            "Escalated conversation to human support; ticket created.",
+        ]
         ticket, _ = await create_or_get_escalation_ticket(
             db,
             conversation=conv,
@@ -210,6 +228,12 @@ async def send_chat_message(
             escalation_reason=outcome.escalation_reason or "Escalated by support assistant.",
             priority=outcome.escalation_priority,
             order_id=outcome.related_order_id,
+            settings=settings,
+            primary_provider=primary_llm,
+            fallback_provider=fallback_llm,
+            request_id=req_id,
+            verified_findings=verified_findings,
+            actions_taken=actions_taken,
         )
         ticket_id = ticket.id
         ticket_number = ticket.ticket_number
@@ -263,6 +287,10 @@ async def submit_message_feedback(
     if row is None:
         raise HTTPException(status_code=404, detail="Message not found.")
     msg, _conv = row
+    if msg.sender_type != "assistant":
+        raise HTTPException(
+            status_code=400, detail="Feedback can only be submitted for assistant messages."
+        )
     existing = await db.scalar(select(Feedback).where(Feedback.message_id == msg.id))
     if existing is not None:
         raise HTTPException(status_code=409, detail="Feedback already submitted for this message.")
@@ -274,7 +302,7 @@ async def submit_message_feedback(
         comment=payload.comment.strip() if payload.comment else None,
     )
     db.add(fb)
-    await db.flush()
+    await db.commit()
     return FeedbackResponse(
         id=fb.id,
         message_id=fb.message_id,

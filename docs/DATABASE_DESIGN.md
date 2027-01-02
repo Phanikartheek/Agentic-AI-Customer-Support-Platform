@@ -1,8 +1,8 @@
 # SupportIQ — Database Design
 
-> **Project:** SupportIQ — Agentic AI Customer Support Platform  
-> **Database Engine:** PostgreSQL 16 + `pgvector` extension (managed via SQLAlchemy 2.x + Alembic)  
-> **Data Policy:** 100% Synthetic Data Only  
+> **Project:** SupportIQ — Agentic AI Customer Support Platform
+> **Database Engine:** PostgreSQL 16 + `pgvector` extension (managed via SQLAlchemy 2.x + Alembic)
+> **Data Policy:** 100% Synthetic Data Only
 > **Related Docs:** [HLD.md](./HLD.md) | [LLD.md](./LLD.md) | [SECURITY.md](./SECURITY.md)
 
 ---
@@ -126,7 +126,20 @@ erDiagram
 - **Retention:** **90 days** *(fictional project assumption; enforced via scheduled purge of rows older than 90 days)*.
 
 ### 2.16 `ai_execution_logs`
-- **Purpose:** Observability and debugging log for every LangGraph / LLM Gateway call.
-- **Columns:** `id` (UUID, PK), `conversation_id` (UUID, FK -> `conversations.id` ON DELETE SET NULL, NULLABLE), `prompt_version` (VARCHAR(32), NOT NULL), `provider` (VARCHAR(32), NOT NULL — `gemini`, `openrouter`, `cache`, `none`), `model_id` (VARCHAR(128), NOT NULL), `fallback_used` (BOOLEAN, NOT NULL DEFAULT FALSE), `intent` (VARCHAR(50)), `input_tokens` (INTEGER, NOT NULL DEFAULT 0), `output_tokens` (INTEGER, NOT NULL DEFAULT 0), `latency_ms` (INTEGER, NOT NULL), `validation_passed` (BOOLEAN, NOT NULL), `escalated` (BOOLEAN, NOT NULL DEFAULT FALSE), `error_message` (TEXT, NULLABLE), `created_at` (TIMESTAMPTZ, NOT NULL).
+- **Purpose:** Observability and debugging log for every AI / LLM Gateway call.
+- **Columns:** `id` (UUID, PK), `conversation_id` (UUID, FK -> `conversations.id` ON DELETE SET NULL, NULLABLE), `prompt_version` (VARCHAR(32), NOT NULL), `provider` (VARCHAR(32), NOT NULL — `gemini`, `openrouter`, `disabled`, `none`), `model_id` (VARCHAR(128), NOT NULL), `fallback_used` (BOOLEAN, NOT NULL DEFAULT FALSE), `intent` (VARCHAR(50)), `input_tokens` (INTEGER, NOT NULL DEFAULT 0), `output_tokens` (INTEGER, NOT NULL DEFAULT 0), `latency_ms` (INTEGER, NOT NULL), `validation_passed` (BOOLEAN, NOT NULL), `escalated` (BOOLEAN, NOT NULL DEFAULT FALSE), `error_message` (TEXT, NULLABLE), `created_at` (TIMESTAMPTZ, NOT NULL).
 - **Indexes:** Index on `(created_at DESC)`, index on `(provider, fallback_used)`.
 - **Retention:** **90 days** (aligned with audit/telemetry retention).
+
+---
+
+## 3. Migrations, Ownership Integrity & Concurrency Controls
+
+- **Alembic Migrations (`backend/alembic/versions/`):**
+  1. `57df5c18c613` — Initial schema with 16 tables, `pgvector` extension, HNSW vector index, and generated `tsvector` GIN index.
+  2. `a6996798858e` — Enforces database-level customer ownership via composite unique constraints and composite foreign keys (`orders(id, user_id)` -> `refunds`/`tickets`, `conversations(id, user_id)` -> `tickets`).
+  3. `d9a9976c452f` — Adds PostgreSQL trigger guarding `feedback` ownership when `messages` or `conversations` are updated.
+- **Hybrid Search:** `document_chunks.search_tsv` (`GENERATED ALWAYS AS to_tsvector('english', content) STORED`) powers PostgreSQL `plainto_tsquery` lexical scoring alongside `embeddings.embedding` (`VECTOR(768)`) cosine distance.
+- **Concurrency & Row Locks:**
+  - `append_message` (`business.py`) acquires `SELECT ... FOR UPDATE` on `tickets` so concurrent replies cannot follow ticket resolution.
+  - `create_or_get_escalation_ticket` (`escalation_service.py`) acquires `SELECT pg_advisory_xact_lock(hashtext(str(conversation.id)))` before checking for active tickets, preventing duplicate tickets and FK lock-upgrade deadlocks under concurrent requests.

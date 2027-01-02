@@ -1,7 +1,7 @@
 # SupportIQ — Project Progress Tracker
 
-> **Current Module** · Module 3.3 Complete · LLM Gateway Reliability & Optimization
-> **Implementation status** · Async Gemini (`gemini-3.1-flash-lite`, `4s`) and OpenRouter (`openrouter/free`, `6s`, `max_tokens=256`, `reasoning=none`) adapters, `support-intent-v2` prompt, `10s` total timeout budget, PII/secret sanitizer, and PostgreSQL `AIExecutionLog` telemetry are implemented and verified.
+> **Current Status:** Modules 1–13, `BUG-001`–`BUG-014`, and `v1.1.0` security/reliability hardening complete on `fix/general-policy-routing` (`e5883a0`).
+> **Historical Record:** Sections below preserve chronological module-by-module progress; see [CHANGELOG.md](./CHANGELOG.md) and [docs/TESTING_AND_VERIFICATION.md](./docs/TESTING_AND_VERIFICATION.md) for the consolidated `v1.1.0` verification summary.
 
 ---
 

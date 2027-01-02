@@ -115,15 +115,76 @@ _STOP_WORDS = {
 }
 
 
-def _lexical_overlap(query: str, text: str) -> float:
-    q_terms = {
-        t.strip(".,?!:;()[]\"'").lower()
-        for t in query.split()
-        if len(t.strip()) > 1 and t.strip(".,?!:;()[]\"'").lower() not in _STOP_WORDS
+_GENERIC_SUPPORT_TERMS = {
+    "policy",
+    "policies",
+    "warranty",
+    "warranties",
+    "return",
+    "returns",
+    "refund",
+    "refunds",
+    "cost",
+    "price",
+    "much",
+    "many",
+    "maximum",
+    "minimum",
+    "length",
+    "window",
+    "general",
+    "explain",
+    "tell",
+    "about",
+    "details",
+    "information",
+    "info",
+    "shopease",
+    "product",
+    "products",
+    "item",
+    "items",
+    "order",
+    "orders",
+    "eligible",
+    "eligibility",
+    "days",
+    "day",
+    "get",
+    "take",
+    "long",
+    "time",
+}
+
+
+def _clean_tokens(text: str) -> set[str]:
+    return {
+        t.strip(".,?!:;()[]\"'").lower() for t in text.split() if len(t.strip(".,?!:;()[]\"'")) > 1
     }
+
+
+def _subject_terms(query: str) -> set[str]:
+    return {
+        t for t in _clean_tokens(query) if t not in _STOP_WORDS and t not in _GENERIC_SUPPORT_TERMS
+    }
+
+
+def _matches_subject(subject_terms: set[str], title: str, content: str) -> bool:
+    if not subject_terms:
+        return True
+    haystack_tokens = _clean_tokens(f"{title} {content}")
+    for term in subject_terms:
+        stem = term[:5] if len(term) >= 5 else term
+        if term in haystack_tokens or any(tok.startswith(stem) for tok in haystack_tokens):
+            return True
+    return False
+
+
+def _lexical_overlap(query: str, text: str) -> float:
+    q_terms = {t for t in _clean_tokens(query) if t not in _STOP_WORDS}
     if not q_terms:
         return 0.0
-    t_terms = {t.strip(".,?!:;()[]\"'").lower() for t in text.split() if len(t.strip()) > 1}
+    t_terms = _clean_tokens(text)
     return len(q_terms & t_terms) / len(q_terms)
 
 
@@ -135,8 +196,15 @@ def rerank_candidates(
     top_k: int = 5,
 ) -> list[RetrievedChunk]:
     """Combine semantic + lexical overlap scores, filter below min_score, and sort."""
+    subject = _subject_terms(query)
     reranked: list[RetrievedChunk] = []
     for item in candidates:
+        if (
+            subject
+            and item.semantic_score < 0.72
+            and not _matches_subject(subject, item.title, item.content)
+        ):
+            continue
         overlap = _lexical_overlap(query, item.content)
         boosted = round(0.70 * item.semantic_score + 0.15 * item.lexical_score + 0.15 * overlap, 4)
         if boosted < min_score:
@@ -433,17 +501,39 @@ async def retrieve_chunks(
     return results, latency_ms
 
 
+def _content_similarity(a: str, b: str) -> float:
+    ta = {t for t in _clean_tokens(a) if t not in _STOP_WORDS}
+    tb = {t for t in _clean_tokens(b) if t not in _STOP_WORDS}
+    if not ta or not tb:
+        return 0.0
+    return len(ta & tb) / len(ta | tb)
+
+
 def format_citations(chunks: list[RetrievedChunk]) -> list[dict[str, Any]]:
-    """Serialize retrieved chunks into traceable citation objects for API responses."""
-    return [
-        {
-            "document_id": str(c.document_id),
-            "title": c.title,
-            "doc_type": c.doc_type,
-            "version": c.version,
-            "chunk_index": c.chunk_index,
-            "score": c.combined_score,
-            "excerpt": c.content[:240],
-        }
-        for c in chunks
-    ]
+    """Serialize deduplicated supporting chunks into traceable citation objects."""
+    if not chunks:
+        return []
+    top_score = max(c.combined_score for c in chunks)
+    min_rel = top_score * 0.85
+    seen_docs: set[uuid.UUID] = set()
+    kept_contents: list[str] = []
+    citations: list[dict[str, Any]] = []
+    for c in chunks:
+        if c.combined_score < min_rel or c.document_id in seen_docs:
+            continue
+        if any(_content_similarity(c.content, prev) >= 0.60 for prev in kept_contents):
+            continue
+        seen_docs.add(c.document_id)
+        kept_contents.append(c.content)
+        citations.append(
+            {
+                "document_id": str(c.document_id),
+                "title": c.title,
+                "doc_type": c.doc_type,
+                "version": c.version,
+                "chunk_index": c.chunk_index,
+                "score": c.combined_score,
+                "excerpt": c.content[:240],
+            }
+        )
+    return citations

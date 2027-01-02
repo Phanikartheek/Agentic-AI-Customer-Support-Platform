@@ -1,151 +1,85 @@
-# SupportIQ — REST API Contracts
+# SupportIQ — REST API Reference
 
-> **Project:** SupportIQ — Agentic AI Customer Support Platform  
-> **API Versioning:** URL prefix `/api/v1` (breaking changes increment to `/api/v2`)  
-> **Authentication:** Bearer JWT (`Authorization: Bearer <token>`) on all protected routes  
-> **Related Docs:** [PRD.md](./PRD.md) | [LLD.md](./LLD.md) | [DATABASE_DESIGN.md](./DATABASE_DESIGN.md) | [SECURITY.md](./SECURITY.md)
+> **Project:** SupportIQ — Agentic AI Customer Support Platform
+> **API Prefix:** `/api/v1` (plus root `/health`, `/health/ready`, `/metrics`)
+> **Authentication:** Bearer JWT (`Authorization: Bearer <token>`) on protected routes
+> **Related Docs:** [LLD.md](./LLD.md) | [DATABASE_DESIGN.md](./DATABASE_DESIGN.md) | [SECURITY.md](./SECURITY.md)
 
 ---
 
 ## 1. Common Conventions
 
-- **Content-Type:** `application/json` (except `POST /api/v1/kb/documents` which uses `multipart/form-data`).
-- **Pagination:** Offset/limit query params `?limit=20&offset=0` (max `limit=100`, default `20`). Response envelope includes `items`, `total`, `limit`, `offset`.
-- **Rate Limiting:** Per-user/IP sliding window (e.g., `30 req/min` on `/chat/messages`, `60 req/min` on read endpoints) returning `429 Too Many Requests` with `Retry-After` header.
+- **Content-Type:** `application/json`.
+- **Pagination:** Query params `?page=1&page_size=20` returning `items`, `page`, `page_size`, `has_more`.
+- **Rate Limiting (In-Memory Sliding Window):**
+  - Auth (`/api/v1/auth/register`, `/api/v1/auth/login`): `10 req/min` per IP (`AUTH_RATE_LIMIT_REQUESTS`).
+  - AI Chat (`/api/v1/conversations/{id}/messages`): `20 req/min` per authenticated user (`CHAT_RATE_LIMIT_REQUESTS`).
+  - Business APIs (`/api/v1/orders/*`, `/refunds/*`, `/tickets/*`): `60 req/min` per user/IP.
+  - Exceeded limits return `429 Too Many Requests` with `Retry-After` header.
 - **Standard Error Envelope:**
 ```json
 {
   "error": {
-    "code": "RESOURCE_NOT_FOUND",
-    "message": "Order not found for the authenticated user.",
-    "request_id": "req_8f3a2c1b"
+    "code": "HTTP_ERROR",
+    "message": "Human-safe error message.",
+    "request_id": "req-uuid"
   }
 }
 ```
-- **HTTP Status Codes:** `200 OK`, `201 Created`, `400 Bad Request`, `401 Unauthorized`, `403 Forbidden`, `404 Not Found`, `422 Unprocessable Entity`, `429 Too Many Requests`, `503 Service Unavailable`.
+- **HTTP Status Codes:** `200`, `201`, `401`, `403`, `404`, `409`, `422`, `429`, `503`.
 
 ---
 
-## 2. Endpoint Summary
+## 2. Implemented Endpoints
 
-| Group | Method & Path | Auth / Role | Purpose |
-|---|---|---|---|
-| **Health** | `GET /api/v1/health` | Public | Liveness/readiness + DB check |
-| **Auth** | `POST /api/v1/auth/register` | Public | Register synthetic customer account |
-| **Auth** | `POST /api/v1/auth/login` | Public | Issue JWT access token |
-| **Auth** | `GET /api/v1/auth/me` | Any Auth | Get current user profile & role |
-| **Chat** | `POST /api/v1/chat/conversations` | `customer` | Start a new conversation |
-| **Chat** | `GET /api/v1/chat/conversations` | `customer` | List own conversations (paginated) |
-| **Chat** | `GET /api/v1/chat/conversations/{id}` | `customer` | Get conversation + messages |
-| **Chat** | `POST /api/v1/chat/messages` | `customer` | Send message to SupportIQ AI |
-| **Feedback** | `POST /api/v1/feedback` | `customer` | Submit rating (`1`/`-1`) + comment |
-| **Orders** | `GET /api/v1/orders` | `customer` | List own orders (paginated) |
-| **Orders** | `GET /api/v1/orders/{order_number}` | `customer` | Get order tracking details |
-| **Orders** | `POST /api/v1/orders/{order_number}/return-check` | `customer` | Deterministic return eligibility check |
-| **Refunds** | `GET /api/v1/refunds/{refund_number}` | `customer` | Get refund status & 5–7d ETA |
-| **Tickets** | `GET /api/v1/tickets` | `agent`, `admin` (or own for `customer`) | List escalated tickets (paginated) |
-| **Tickets** | `GET /api/v1/tickets/{id}` | `agent`, `admin`, owner | View ticket + AI summary + replies |
-| **Tickets** | `POST /api/v1/tickets/{id}/replies` | `agent`, `admin`, owner | Post reply to ticket thread |
-| **Tickets** | `PATCH /api/v1/tickets/{id}/resolve` | `agent`, `admin` | Mark escalated ticket resolved |
-| **KB (Admin)** | `POST /api/v1/kb/documents` | `admin` | Upload & index policy/catalog doc |
-| **KB (Admin)** | `GET /api/v1/kb/documents` | `admin` | List indexed documents |
-| **KB (Admin)** | `DELETE /api/v1/kb/documents/{id}` | `admin` | Deactivate/delete document |
-| **Eval (Admin)** | `POST /api/v1/eval/run` | `admin` | Trigger golden dataset eval run |
+### Health & Observability
+| Method & Path | Auth / Role | Purpose |
+|---|---|---|
+| `GET /health`, `GET /api/v1/health` | Public | Application liveness metadata (`status`, `service`, `version`). |
+| `GET /health/ready`, `GET /api/v1/health/ready` | Public | Database readiness (`SELECT 1`; `200` or `503`). |
+| `GET /metrics` | `METRICS_SCRAPE_TOKEN` Bearer or `admin` JWT | Prometheus exposition text (`401` unauthenticated, `403` non-admin JWT). |
 
----
+### Authentication (`/api/v1/auth`)
+| Method & Path | Auth / Role | Request / Response Highlights |
+|---|---|---|
+| `POST /api/v1/auth/register` | Public | `RegisterRequest` (`email`, `password` >= 8 chars, `full_name`) -> `201` `RegisterResponse` (always assigns `customer` role). |
+| `POST /api/v1/auth/login` | Public | `LoginRequest` (`email`, `password`) -> `200` `TokenResponse` (`access_token`, `token_type`, `user`). |
+| `GET /api/v1/auth/me` | Any authenticated user | Live PostgreSQL lookup -> `200` `UserSummary`. |
 
-## 3. Key Request & Response Examples
+### Conversations, AI Chat & Feedback (`/api/v1`)
+| Method & Path | Auth / Role | Request / Response Highlights |
+|---|---|---|
+| `POST /api/v1/conversations` | `customer` | Creates isolated conversation -> `201` `ConversationSummaryResponse`. |
+| `GET /api/v1/conversations` | `customer` | Lists own conversations (`PaginatedConversationsResponse`). |
+| `GET /api/v1/conversations/{conversation_id}` | `customer` (owner) | Returns messages + persisted `feedback_rating` (`ConversationDetailResponse`). |
+| `POST /api/v1/conversations/{conversation_id}/messages` | `customer` (owner) | `ChatMessageRequest` (`content`, optional `client_message_uuid`) -> `200` `ChatTurnResponse` (`intent`, `escalated`, `ticket_id`, `ticket_number`, `citations`). |
+| `POST /api/v1/messages/{message_id}/feedback` | `customer` (owner) | `FeedbackCreateRequest` (`rating`: `1` or `-1`, optional `comment`) -> `201` `FeedbackResponse` (`409` on duplicate). |
 
-### 3.1 `POST /api/v1/auth/login`
-- **Validation:** `email` (valid email format), `password` (min 8 chars).
-- **Request:**
-```json
-{
-  "email": "maya.demo@shopease.synthetic",
-  "password": "SyntheticPassword123!"
-}
-```
-- **Response (`200 OK`):**
-```json
-{
-  "access_token": "<jwt_token>",
-  "token_type": "bearer",
-  "expires_in": 3600,
-  "user": {
-    "id": "b1a7c2d0-1111-4444-8888-000000000001",
-    "email": "maya.demo@shopease.synthetic",
-    "role": "customer"
-  }
-}
-```
+### Commerce & Tickets (`/api/v1`)
+| Method & Path | Auth / Role | Request / Response Highlights |
+|---|---|---|
+| `GET /api/v1/orders` | `customer` | Paginated own orders (`PaginatedOrdersResponse`). |
+| `GET /api/v1/orders/{order_number}` | `customer` (owner) | `OrderDetailResponse` with line items (`404` for unowned/missing). |
+| `POST /api/v1/orders/{order_number}/return-check` | `customer` (owner) | `ReturnCheckRequest` (`order_item_id`, `is_damaged`) -> `ReturnCheckResponse` (status-first deterministic rules). |
+| `GET /api/v1/refunds/{refund_number}` | `customer` (owner) | `RefundStatusResponse` with 5–7 business-day `eta_from`/`eta_to` when `approved`/`processing`. |
+| `GET /api/v1/tickets` | `customer` (own) / `agent`, `admin` (queue) | `PaginatedTicketsResponse`. |
+| `GET /api/v1/tickets/{id}` | `customer` (owner) / `agent`, `admin` | `CustomerTicketDetailResponse` (omits `ai_summary`) for customers; `TicketDetailResponse` (includes `ai_summary`) for staff. |
+| `POST /api/v1/tickets/{id}/replies` | `customer` (owner) / `agent`, `admin` | `TicketReplyRequest` -> `201` `TicketMessageResponse` (`409` if resolved). |
+| `PATCH /api/v1/tickets/{id}/resolve` | `agent`, `admin` | `TicketResolutionRequest` (`resolution_note`) -> `200` `TicketSummaryResponse` (records customer-visible note & sets `resolved`). |
 
-### 3.2 `POST /api/v1/chat/messages`
-- **Auth:** `customer` (`Bearer JWT`).
-- **Validation:** `message` (1–2,000 chars, stripped), optional `conversation_id` (UUID), optional `client_message_uuid` (UUID for idempotency).
-- **Request:**
-```json
-{
-  "conversation_id": "c9f1e2a0-2222-4444-9999-000000000010",
-  "message": "Where is my order ORD-10042?",
-  "client_message_uuid": "7d1a0f9e-3333-4444-aaaa-000000000099"
-}
-```
-- **Response (`200 OK`):**
-```json
-{
-  "conversation_id": "c9f1e2a0-2222-4444-9999-000000000010",
-  "message_id": "m1111111-0000-4444-8888-000000000002",
-  "reply": "Your order ORD-10042 is currently in transit via FastShip (Tracking: FS-998123) and is estimated to arrive on 2026-12-28.",
-  "intent": "order_tracking",
-  "escalated": false,
-  "ticket_id": null,
-  "citations": [],
-  "provider": "gemini",
-  "validation_passed": true
-}
-```
+### Knowledge Base (`/api/v1/knowledge`)
+| Method & Path | Auth / Role | Purpose |
+|---|---|---|
+| `POST /api/v1/knowledge/documents` | `admin` | Ingest/version & embed document (`201` `DocumentIngestResponse`). |
+| `GET /api/v1/knowledge/documents` | `admin` | List active/inactive documents (`DocumentListResponse`). |
+| `POST /api/v1/knowledge/documents/{document_id}/reindex` | `admin` | Re-embed chunks with configured embedding model. |
+| `DELETE /api/v1/knowledge/documents/{document_id}` | `admin` | Soft-deactivate (`is_active=false`) or `hard_delete=true`. |
+| `POST /api/v1/knowledge/search` | Any authenticated user | Hybrid `pgvector` + FTS search (`KnowledgeSearchResponse`). |
 
-### 3.3 `POST /api/v1/orders/{order_number}/return-check`
-- **Auth:** `customer` (ownership enforced).
-- **Request:**
-```json
-{
-  "order_item_id": "oi-0001",
-  "is_damaged": false
-}
-```
-- **Response (`200 OK`):**
-```json
-{
-  "order_number": "ORD-10042",
-  "category": "electronics",
-  "window_days": 7,
-  "days_since_delivery": 9,
-  "eligible": false,
-  "requires_human_review": false,
-  "reason": "Electronics must be returned within 7 days of delivery (category rule overrides 14-day default)."
-}
-```
-
-### 3.4 `POST /api/v1/tickets/{id}/replies` & `PATCH /api/v1/tickets/{id}/resolve`
-- **Auth:** `agent` or `admin` (customer may also reply to own open ticket).
-- **Reply Request (`POST /replies`):**
-```json
-{
-  "content": "Hi Maya, I have reviewed your damaged item photo note and approved a replacement shipment."
-}
-```
-- **Resolve Request (`PATCH /resolve`):**
-```json
-{
-  "resolution_note": "Replacement order issued by agent."
-}
-```
-- **Resolve Response (`200 OK`):**
-```json
-{
-  "ticket_id": "t-0001",
-  "status": "resolved",
-  "resolved_at": "2026-12-26T18:30:00Z"
-}
-```
+### Admin & Monitoring (`/api/v1/admin`)
+| Method & Path | Auth / Role | Purpose |
+|---|---|---|
+| `GET /api/v1/admin/analytics` | `admin` | Real PostgreSQL counts, escalation rate, feedback avg, AI latency & token totals. |
+| `GET /api/v1/admin/users` | `admin` | List users with roles and active status. |
+| `PATCH /api/v1/admin/users/{user_id}/status` | `admin` | Activate or deactivate user account (audit-logged). |
+| `GET /api/v1/admin/ai-logs` | `admin` | Recent `ai_execution_logs` telemetry rows. |

@@ -28,6 +28,7 @@ class MessageResponse(BaseModel):
     sender_type: str
     content: str
     citations: list[dict[str, Any]] | dict[str, Any] | None = None
+    feedback_rating: int | None = None
     created_at: datetime
 
 
