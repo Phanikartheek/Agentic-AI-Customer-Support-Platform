@@ -1,67 +1,69 @@
-# SupportIQ — Deployment & Operations Plan (DevOps)
+# SupportIQ — Deployment & Operations Guide
 
-> **Project:** SupportIQ — Agentic AI Customer Support Platform  
-> **Constraints:** Local Docker Compose, Windows PowerShell compatible, no AWS, no paid cloud infrastructure, no Ollama.  
-> **Related Docs:** [HLD.md](./HLD.md) | [TECHNICAL_DECISIONS.md](./TECHNICAL_DECISIONS.md) | [ROADMAP.md](./ROADMAP.md)
-
----
-
-## 1. Docker & Docker Compose Architecture
-
-SupportIQ runs as a 5-service `docker-compose.yml` stack:
-1. `db`: `pgvector/pgvector:pg16` (PostgreSQL 16 + `pgvector`, persistent named volume `pgdata`).
-2. `backend`: Python 3.11 + FastAPI + Uvicorn (runs Alembic migrations on startup or via make/script).
-3. `frontend`: React + TypeScript + Tailwind CSS (Vite dev server locally, Nginx static bundle in production-like container).
-4. `prometheus`: Scrapes `backend:8000/metrics` every 15s.
-5. `grafana`: Pre-provisioned dashboards connected to Prometheus.
+> **Project:** SupportIQ — Agentic AI Customer Support Platform
+> **Scope:** Zero-cost local Docker Compose portfolio deployment (Windows PowerShell compatible; no public cloud provisioned).
+> **Related Docs:** [HLD.md](./HLD.md) | [SECURITY.md](./SECURITY.md) | [TESTING_AND_VERIFICATION.md](./TESTING_AND_VERIFICATION.md)
 
 ---
 
-## 2. Environments & Git Branching Strategy
+## 1. Prerequisites (Windows PowerShell)
 
-- **Local Development:** Docker Compose on Windows (PowerShell scripts/commands) using `.env` (copied from `.env.example`).
-- **Staging Environment (Simulated Local):** Separate `docker-compose.staging.yml` or profile running production-built frontend/backend containers with synthetic seed data and full Playwright + Pytest E2E suite.
-- **Conceptual Future Production Architecture:** Not deployed in MVP (due to no-AWS / no-paid-cloud constraint), but the modular monolith cleanly supports future deployment to any container platform with managed PostgreSQL (`pgvector`), Redis cache, and paid LLM API tiers.
-- **Git Branching:**
-  - `main`: Protected, always-working branch.
-  - Feature branches per module: `feat/module-2-backend-db`, `feat/module-3-llm-gateway`, etc., merged via PRs.
+- **Docker Desktop** (WSL 2 backend enabled)
+- **Python 3.13** (`python -m venv .venv`)
+- **Node.js 22** & `npm` (for local frontend tests/Playwright)
+- Local `.env` created from `.env.example` with non-placeholder values for `POSTGRES_PASSWORD`, `JWT_SECRET_KEY` (>= 32 chars), `GRAFANA_ADMIN_USER`, `GRAFANA_ADMIN_PASSWORD`, `METRICS_SCRAPE_TOKEN`, and demo passwords.
 
 ---
 
-## 3. CI/CD Pipeline (GitHub Actions)
+## 2. Docker Compose Architecture (`compose.full.yaml`)
 
-### Diagram 9: CI/CD Pipeline
+All 5 services bind strictly to `127.0.0.1`:
+1. `db` (`pgvector/pgvector:pg16`, port `5433->5432`, persistent volume `supportiq_data`).
+2. `backend` (Python 3.13 + FastAPI + Uvicorn, port `8000->8000`, healthcheck `/health/ready`).
+3. `frontend` (Node 22 build + Nginx 1.27 Alpine, port `5173->80`, proxies `/api/` and `/health` to `backend:8000`).
+4. `prometheus` (`prom/prometheus:v3.2.1`, port `9090->9090`, scrapes `/metrics` using `METRICS_SCRAPE_TOKEN` Bearer token via `/tmp/metrics_token`).
+5. `grafana` (`grafana/grafana:11.5.2`, port `3000->3000`, volume `grafana_data`).
 
-```mermaid
-flowchart LR
-    A["Push / PR to main"] --> B["Lint & Type Check (ruff, mypy, tsc)"]
-    B --> C["Unit & Integration Tests (pytest with mocked LLM)"]
-    C --> D["Docker Image Build Check (backend + frontend)"]
-    D --> E["Upload Test & Coverage Artifacts"]
+*(For DB-only local backend development, `compose.supportiq.yaml` runs only `db` on `127.0.0.1:5433`.)*
+
+---
+
+## 3. Startup, Database Initialization & Seeding
+
+```powershell
+# Start / rebuild all 5 services (preserves supportiq_data & grafana_data volumes)
+docker compose --env-file .env -f compose.full.yaml up -d --build
+docker compose --env-file .env -f compose.full.yaml ps
 ```
 
+Fresh database initialization (run on a new database; do **not** run destructive drops on existing data):
+```powershell
+Push-Location backend; ..\.venv\Scripts\python.exe -m alembic upgrade head; Pop-Location
+.\.venv\Scripts\python.exe backend\scripts\seed_data.py --profile small
+```
+Knowledge ingestion is performed via `POST /api/v1/knowledge/documents` (Admin UI or script) using the 7 official documents in `backend/app/rag/corpus.py` (`SHOPEASE_KNOWLEDGE_DOCUMENTS`).
+
 ---
 
-## 4. Monitoring, Logging & Health Checks
+## 4. Service URLs & Health Checks
 
-### Diagram 10: Monitoring Architecture
+- **Frontend:** `http://127.0.0.1:5173/` (or `http://localhost:5173/`)
+- **Backend Liveness / Readiness:** `http://127.0.0.1:8000/health` (`200`), `http://127.0.0.1:8000/health/ready` (`200` when PostgreSQL is reachable)
+- **Swagger UI (`local`/`dev`/`test` only):** `http://127.0.0.1:8000/docs`
+- **Prometheus Targets:** `http://127.0.0.1:9090/targets` (`supportiq-backend` should be `UP`)
+- **Grafana Health:** `http://127.0.0.1:3000/api/health` (`200`)
 
-```mermaid
-flowchart LR
-    B["FastAPI Backend (/metrics + JSON Logs)"] -->|Scrape every 15s| P["Prometheus"]
-    P -->|PromQL Queries| G["Grafana Dashboards"]
-    B -->|GET /api/v1/health| HC["Docker Healthcheck"]
+---
+
+## 5. Safe Shutdown & Troubleshooting
+
+```powershell
+# Stop containers safely while PRESERVING PostgreSQL and Grafana volumes
+docker compose --env-file .env -f compose.full.yaml stop
+# Or remove containers without -v (never use 'down -v' unless intentionally wiping data)
+docker compose --env-file .env -f compose.full.yaml down
 ```
 
-- **Health Checks:** `GET /api/v1/health` verifies PostgreSQL connectivity and returns `200 OK` / `503 Service Unavailable`.
-- **Logging:** Structured JSON logs (`timestamp`, `level`, `request_id`, `user_id`, `provider`, `latency_ms`) to stdout.
-- **Prometheus & Grafana:** Track HTTP latency, 4xx/5xx rates, `supportiq_llm_fallback_total`, token consumption, and escalation counts.
-
----
-
-## 5. Rollback, Backup, Incident Response & Cost
-
-- **Rollback:** `git revert` + `docker compose up -d --build`; Alembic `alembic downgrade -1` for schema rollbacks.
-- **Backup & Recovery:** `pg_dump` script to local `backups/` directory (gitignored) for synthetic DB snapshots.
-- **Incident Response:** If Gemini Free API is down -> automatic OpenRouter fallback; if both fail -> safe static fallback + human escalation; inspect Grafana + `ai_execution_logs`.
-- **Infrastructure Cost Estimation:** **\$0.00/month** for local Docker Compose + Gemini Free API + OpenRouter `:free` models (for 10-user demo).
+- **`GRAFANA_ADMIN_PASSWORD` or `METRICS_SCRAPE_TOKEN` missing:** Ensure `.env` defines both variables and pass `--env-file .env` to `docker compose`.
+- **Stale browser bundle after frontend rebuild:** Hard-refresh (`Ctrl+Shift+R`) so the SPA reloads the latest hashed `/assets/index-*.js` from `index.html` (`Cache-Control: no-cache, no-store, must-revalidate`).
+- **Temporary backend outage in UI:** `ProtectedRoute` preserves your session and displays **Retry Session** once `backend` returns to healthy (`200` on `/health/ready`).

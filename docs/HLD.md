@@ -1,156 +1,111 @@
 # SupportIQ — High-Level System Design (HLD)
 
-> **Project:** SupportIQ — Agentic AI Customer Support Platform  
-> **Architecture Style:** Modular Monolith (FastAPI + LangGraph + PostgreSQL/pgvector + React)  
+> **Project:** SupportIQ — Agentic AI Customer Support Platform
+> **Architecture Style:** Modular Monolith (FastAPI + Python 3.13 + PostgreSQL 16/`pgvector` + React 19)
 > **Related Docs:** [PRD.md](./PRD.md) | [LLD.md](./LLD.md) | [DATABASE_DESIGN.md](./DATABASE_DESIGN.md) | [AI_ARCHITECTURE.md](./AI_ARCHITECTURE.md) | [DEVOPS_PLAN.md](./DEVOPS_PLAN.md)
 
 ---
 
-## 1. Complete System Architecture
+## 1. System Architecture Overview
 
-SupportIQ is designed as a **single-repo modular monolith** orchestrated via **Docker Compose** for local Windows/Linux execution. Keeping all backend domains (Auth, Orders/Refunds, RAG, LangGraph Agent, Tickets, Admin/Eval) inside one FastAPI application avoids microservice network overhead while maintaining strict internal module boundaries.
-
-### Diagram 1: Complete System Architecture
+SupportIQ is implemented as a **single-repo modular monolith** orchestrated via **Docker Compose** (`compose.full.yaml`). Keeping all backend domains (Authentication/RBAC, Commerce/Tickets, Hybrid RAG, Controlled Agent Workflow, LLM Gateway, and Admin Analytics) in one FastAPI process eliminates microservice network overhead while maintaining clean module boundaries and deterministic database transactions.
 
 ```mermaid
 flowchart TB
-    subgraph Client["Frontend (React + TypeScript + Tailwind CSS)"]
-        UI_Chat["Customer Chat and History UI"]
-        UI_Agent["Support Agent Ticket Dashboard"]
-        UI_Admin["Admin KB and Eval Dashboard"]
+    subgraph Client["Frontend (React 19 + TypeScript + Tailwind CSS v4)"]
+        UI_Cust["Customer Portal (/customer)\nAI Chat, Orders, Refunds, Tickets"]
+        UI_Agent["Agent Workspace (/agent)\nQueue, Structured Summary, Reply/Resolve"]
+        UI_Admin["Admin Console (/admin)\nAnalytics, KB Ingestion, Users, AI Logs"]
     end
 
-    subgraph Backend["FastAPI Modular Monolith (Python 3.11)"]
-        API["REST API Layer (/api/v1/*) + Auth Middleware"]
-        AuthMod["Auth and RBAC Module"]
-        BizMod["Deterministic Business Module (Orders, Refunds, Returns)"]
-        RAGMod["Hybrid RAG Module (BM25 + pgvector + Reranker)"]
-        AgentMod["LangGraph Agentic Workflow + Guardrails"]
-        TicketMod["Ticket and Escalation Module"]
-        LLMGateway["LLM Gateway (Gemini Free -> OpenRouter Fallback)"]
-        Metrics["Prometheus /metrics Exporter"]
+    subgraph Backend["FastAPI Modular Monolith (Python 3.13)"]
+        API["REST API (/api/v1/*) + Request ID & Logging Middleware"]
+        AuthMod["Auth & RBAC (Argon2id, HS256 JWT, Permissions)"]
+        BizMod["Deterministic Business Logic (Orders, Refunds, Return Policy)"]
+        RAGMod["Hybrid RAG (pgvector + tsvector + CPU Reranker)"]
+        AgentMod["Controlled Agent Workflow + Guardrails + Validator"]
+        TicketMod["Ticket & Escalation Service (pg_advisory_xact_lock)"]
+        LLMGateway["LLM Gateway (Gemini Free -> OpenRouter :free)"]
+        Metrics["Authenticated /metrics (Bearer Scrape Token / Admin JWT)"]
     end
 
     subgraph Data["Data Layer (Docker)"]
-        PG[("PostgreSQL 16 + pgvector")]
+        PG[("PostgreSQL 16 + pgvector\n16 Tables + Composite Ownership")]
     end
 
     subgraph External["External Free-Tier LLM APIs"]
         Gemini["Google Gemini Free API + Embeddings"]
-        OpenRouter["OpenRouter Free Models"]
+        OpenRouter["OpenRouter :free Models"]
     end
 
-    subgraph Observability["Monitoring Stack (Docker)"]
+    subgraph Observability["Monitoring Stack (Docker, 127.0.0.1)"]
         Prom["Prometheus"]
-        Graf["Grafana Dashboards"]
+        Graf["Grafana"]
     end
 
-    UI_Chat --> API
-    UI_Agent --> API
-    UI_Admin --> API
-    API --> AuthMod
-    API --> BizMod
-    API --> AgentMod
-    API --> TicketMod
-    AgentMod --> BizMod
-    AgentMod --> RAGMod
-    AgentMod --> TicketMod
-    AgentMod --> LLMGateway
+    Client -->|"HTTPS / REST JSON"| API
+    API --> AuthMod & BizMod & RAGMod & AgentMod & TicketMod
+    AuthMod & BizMod & RAGMod & TicketMod --> PG
+    AgentMod --> BizMod & RAGMod & LLMGateway
     LLMGateway --> Gemini
-    LLMGateway -. "Fallback on 429/5xx" .-> OpenRouter
-    RAGMod --> Gemini
-    AuthMod --> PG
-    BizMod --> PG
-    RAGMod --> PG
-    TicketMod --> PG
-    Prom --> Metrics
+    LLMGateway -.->|"Timeout / 429 / 5xx Fallback"| OpenRouter
+    Prom -->|"Bearer Token Scrape"| Metrics
     Graf --> Prom
 ```
 
 ---
 
-## 2. Component Responsibilities
+## 2. System Components & Responsibilities
 
-| Component | Responsibility |
-|---|---|
-| **React Frontend** | Customer login/chat/orders/feedback UI; Agent escalation queue (view/reply/resolve); Admin KB upload & metrics links. |
-| **FastAPI API Layer** | Request validation (Pydantic), JWT authentication, rate limiting, CORS, and routing to internal modules. |
-| **Auth & RBAC Module** | User registration/login, password hashing, JWT issuance, role enforcement (`customer`, `agent`, `admin`). |
-| **Deterministic Business Module** | Order tracking lookup, refund status lookup, 5–7 day settlement rules, category-override return-window eligibility engine. |
-| **Hybrid RAG Module** | Document chunking, `gemini-embedding-001` vector generation, PostgreSQL full-text + `pgvector` hybrid search, CPU cross-encoder reranking. |
-| **LangGraph Agent Module** | Controlled state machine for intent/risk routing, deterministic tool invocation, response synthesis, output validation, and escalation. |
-| **LLM Gateway** | Unified async client with configurable model IDs, timeouts, retries, token/latency logging, and Gemini -> OpenRouter fallback. |
-| **Ticket & Escalation Module** | Creates escalated tickets with AI summary + reason code; supports agent view, reply, and resolve workflows. |
-| **Observability Stack** | `/metrics` endpoint scraped by Prometheus and visualized in Grafana (latency, error rates, fallback count, token usage). |
+| Component | Technology | Responsibility |
+|---|---|---|
+| **Frontend** | React 19, TypeScript, Vite, Nginx | Role-gated SPAs with outage-safe `AuthContext`, client-side form guards, and Nginx reverse proxy (`/api/`, `/health`). |
+| **API & Middleware** | FastAPI, Pydantic v2, Uvicorn | Input validation, `X-Request-ID` correlation, redacted JSON logging, in-memory sliding-window rate limiting, safe error envelopes. |
+| **Business Core** | SQLAlchemy 2.x Async, `policy.py` | Owner-scoped order/refund lookups, status-first return eligibility, 5–7 business-day settlement ETA, row-locked ticket mutations. |
+| **AI & RAG Layer** | `agent/`, `rag/`, `llm/` | Bounded intent classification (`support-intent-v2`), `ORD-*`/`REF-*`/`TKT-*` extraction, hybrid search, grounded synthesis (`support-rag-v1`), anti-fabrication output validation. |
+| **Database** | PostgreSQL 16 + `pgvector` | 16 normalized tables, composite ownership FKs, feedback integrity trigger, `tsvector` GIN + `pgvector` cosine search. |
+| **Monitoring** | Prometheus + Grafana | Scrapes authenticated `/metrics` every 15s; Grafana visualizes request counts, latencies, and service health. |
 
 ---
 
-## 3. Frontend and Backend Communication
+## 3. End-to-End Chat & Escalation Data Flow
 
-- **Protocol:** HTTPS/HTTP REST JSON over `/api/v1/*` with `Authorization: Bearer <jwt_token>`.
-- **Validation:** Every request and response body is strictly typed using **Pydantic v2** schemas on the backend and **TypeScript** interfaces on the frontend.
-- **Agent Replies:** For the 10-user demo, the frontend uses clean REST polling (e.g., every 3–5 seconds when a ticket is open/escalated) or optional Server-Sent Events (SSE) for low complexity.
+```mermaid
+sequenceDiagram
+    actor C as Customer
+    participant FE as React UI
+    participant API as FastAPI (/conversations/{id}/messages)
+    participant RL as Chat Rate Limiter (20/min)
+    participant AG as Controlled Agent
+    participant DB as PostgreSQL
+    participant LLM as Gemini / OpenRouter
 
----
-
-## 4. AI Orchestration (LangGraph)
-
-Rather than an unconstrained autonomous loop, SupportIQ uses a **bounded LangGraph `StateGraph`**:
-1. `classify_intent`: Hybrid rules + structured LLM JSON output classifies intent and detects risk (complaint, damaged item, refund request, human request).
-2. `route_action`: Conditional edge routes to:
-   - `escalate_node` (if high-risk or explicit human request)
-   - `deterministic_tool_node` (order/refund/return-window lookup with strict `user_id` ownership)
-   - `rag_retrieval_node` (policy/product hybrid search + reranking)
-3. `synthesize_response`: Calls LLM Gateway with retrieved context + prompt version.
-4. `validate_output`: Deterministic validator checks `order_id`, monetary amounts, delivery dates, and refund status; on mismatch, routes to `escalate_node`.
-
----
-
-## 5. Database Architecture
-
-- **Single PostgreSQL 16 instance** with the **`pgvector`** extension enabled.
-- Stores relational entities (`users`, `orders`, `refunds`, `tickets`, `conversations`, `audit_logs`, `ai_execution_logs`) alongside `document_chunks` and `embeddings` (`vector` column with HNSW/IVFFlat index) in one transactional database.
-- Schema migrations managed exclusively by **Alembic**.
-
----
-
-## 6. RAG Architecture
-
-1. **Ingestion:** Admin uploads Markdown/PDF/text policy or product docs -> cleaned -> split into overlapping chunks (~400–500 tokens) -> embedded via `gemini-embedding-001` -> stored in PostgreSQL + `pgvector`.
-2. **Retrieval:** Query executes **hybrid search** combining PostgreSQL `tsvector` (keyword/BM25-style) + `pgvector` cosine similarity via Reciprocal Rank Fusion (RRF).
-3. **Reranking:** Top-K candidates (e.g., 15) are scored by a lightweight CPU **cross-encoder reranker** (e.g., `ms-marco-MiniLM-L-6-v2` via `sentence-transformers` or ONNX) to select the top 3–5 chunks with source citations.
+    C->>FE: Send message
+    FE->>API: POST message (Bearer JWT)
+    API->>DB: Verify conversation ownership (user_id)
+    API->>RL: Check per-user limit (429 if exceeded)
+    API->>DB: Persist customer Message
+    API->>AG: run_support_agent(message, history)
+    AG->>AG: Meaningless-input guard & entity extraction
+    AG->>LLM: Classify intent (4s/6s/10s timeout)
+    alt Transactional (Order / Refund / Ticket / Return)
+        AG->>DB: Owner-scoped deterministic tool query
+    else Policy / FAQ
+        AG->>DB: Hybrid pgvector + FTS search
+        AG->>LLM: Synthesize grounded answer (support-rag-v1)
+    end
+    AG->>AG: validate_agent_reply (block unverified IDs)
+    opt Escalation Needed
+        AG->>DB: pg_advisory_xact_lock + create_or_get_escalation_ticket
+    end
+    API-->>FE: ChatTurnResponse (reply, citations, escalated, ticket_number)
+```
 
 ---
 
-## 7. Provider Fallback Architecture
+## 4. Key Architecture Decisions & Trade-Offs
 
-- **Primary:** Google Gemini Free API (configurable model ID, e.g., `gemini-2.0-flash`).
-- **Fallback:** OpenRouter free model (configurable model ID, e.g., `openrouter/free` or specific `:free` model).
-- **Trigger Conditions:** HTTP `429` (rate limit), `5xx` server errors, or request timeout (> 8s).
-- **Last Resort:** If both providers fail, return a safe deterministic message and auto-create an escalation ticket.
-
----
-
-## 8. Monitoring Architecture
-
-- FastAPI exposes `/metrics` via `prometheus-fastapi-instrumentator` plus custom AI counters/histograms (`supportiq_llm_requests_total`, `supportiq_llm_fallback_total`, `supportiq_llm_tokens_total`, `supportiq_guardrail_blocks_total`, `supportiq_escalations_total`).
-- **Prometheus** scrapes `/metrics` every 15s; **Grafana** displays pre-configured dashboards for API health, LLM latency, token burn, fallback rate, and escalation rate.
-
----
-
-## 9. Deployment Architecture
-
-- **Local Development & Demo:** `docker-compose.yml` runs 5 containers:
-  1. `db` (`pgvector/pgvector:pg16`)
-  2. `backend` (FastAPI + Uvicorn)
-  3. `frontend` (React + Vite / Nginx)
-  4. `prometheus`
-  5. `grafana`
-- **CI/CD:** GitHub Actions runs linting, Pytest unit/integration tests, and Docker build verification on every PR to `main`.
-
----
-
-## 10. Scalability Considerations
-
-- **Current Demo Target (10 Simulated Users):** Single FastAPI worker + single PostgreSQL container + free-tier LLM APIs with FAQ caching.
-- **Future Production Path (Beyond MVP):** Replacing free-tier keys with paid tier quotas, scaling FastAPI workers behind Nginx/load balancer, adding Redis for distributed FAQ/rate-limit caching, and enabling PostgreSQL read replicas—all without changing the modular monolith code boundaries.
+- **Modular Monolith vs. Microservices:** Chosen to avoid distributed tracing/network overhead for a single-team portfolio platform; internal packages (`agent/`, `rag/`, `llm/`, `services/`) remain cleanly separable.
+- **Controlled Python State Machine vs. Heavy Agent Framework:** Using a bounded deterministic workflow in `backend/app/agent/workflow.py` (`_MAX_STEPS`) keeps routing, tool permissions, and output validation transparent and testable without framework lock-in.
+- **In-Memory Rate Limiting vs. Redis:** Zero extra infrastructure for single-worker local Docker deployment; documented trade-off is per-process state that requires Redis for multi-worker horizontal scaling.
+- **Free-Tier LLM Gateway:** Dual-provider adapter (`gemini-3.1-flash-lite` primary + `openrouter/free` fallback) minimizes outage impact at zero cost, while deterministic fallbacks keep core business APIs operational when AI providers are unavailable.

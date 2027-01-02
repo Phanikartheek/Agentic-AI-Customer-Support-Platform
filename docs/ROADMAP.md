@@ -1,7 +1,7 @@
 # SupportIQ — 10-Module Implementation Roadmap
 
-> **Project:** SupportIQ — Agentic AI Customer Support Platform  
-> **Pace:** Self-paced, single-developer modular monolith  
+> **Project:** SupportIQ — Agentic AI Customer Support Platform
+> **Document Role:** Historical Initial Implementation Roadmap (Superseded by [../PROGRESS.md](../PROGRESS.md) and [../CHANGELOG.md](../CHANGELOG.md) for the completed `v1.0.0` / `v1.1.0` releases)
 > **Related Docs:** [PRD.md](./PRD.md) | [HLD.md](./HLD.md) | [LEARNING_GUIDE.md](./LEARNING_GUIDE.md) | [../PROGRESS.md](../PROGRESS.md)
 
 ---

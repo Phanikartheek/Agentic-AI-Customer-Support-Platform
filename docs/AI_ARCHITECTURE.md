@@ -1,101 +1,49 @@
-# SupportIQ — AI Architecture
+# SupportIQ — AI Agent & RAG Architecture
 
-> **Project:** SupportIQ — Agentic AI Customer Support Platform  
+> **Project:** SupportIQ — Agentic AI Customer Support Platform
 > **Related Docs:** [HLD.md](./HLD.md) | [LLD.md](./LLD.md) | [AI_EVALUATION.md](./AI_EVALUATION.md) | [SECURITY.md](./SECURITY.md)
 
 ---
 
-## 1. Design Philosophy: When to Use AI vs. When NOT to Use It
+## 1. Design Boundary: Deterministic Logic vs. AI
 
-Every AI component in SupportIQ has a clear boundary. If a task can be solved accurately with deterministic Python/SQL, **do not use an LLM**.
-
----
-
-## 2. LLM Gateway, Provider Selection & Prompt Management
-
-| Component | Why It Is Required | When NOT to Use It |
-|---|---|---|
-| **LLM Gateway** | Abstracts Gemini Free API and OpenRouter `:free` behind one async interface with timeouts, token logging, and automatic `429`/`5xx` failover. | Never bypass the gateway with direct SDK calls in business routes. |
-| **Gemini Integration (Primary)** | Provides low-latency free-tier inference (`gemini-2.0-flash` / `gemini-2.5-flash`) for NLU and grounded drafting. | Do not use for 10,000/day production traffic on free tier, or for deterministic math/auth. |
-| **OpenRouter Fallback** | Prevents total outage when Gemini hits `429 RESOURCE_EXHAUSTED` (configured via `OPENROUTER_FALLBACK_MODEL`). | Do not use paid add-ons (web search, moderation plugins) or rely on uncredited 50 RPD cap as primary. |
-| **Configurable Model IDs** | Free-tier model snapshots deprecate frequently; env vars (`GEMINI_MODEL_ID`, `OPENROUTER_MODEL_ID`) allow zero-code swaps. | Do not hardcode model strings inside LangGraph nodes. |
-| **Prompt Engineering & System Prompts** | Enforces ShopEase persona, strict "answer only from provided context" rules, and refusal of refund approvals. | Do not rely on system prompts alone for security/RBAC or output factuality. |
-| **Prompt Versioning** | Tags every prompt (`classifier_v1.0`, `synthesizer_v1.0`) and logs it to `ai_execution_logs` for regression comparison. | Do not edit prompts silently without bumping version IDs. |
-| **Token & Context Window Management** | Caps conversation history (e.g., last 6 turns) and retrieved chunks (top 4) to stay within free-tier TPM limits and latency budget. | Do not stuff entire order tables or full policy PDFs into prompts. |
-| **Structured Outputs** | Forces Pydantic-validated JSON for intent classification and escalation summaries so downstream routing is deterministic. | Do not use free-form prose when code needs to branch on `intent` or `risk_flag`. |
+SupportIQ uses LLMs strictly for natural-language intent classification, grounded policy synthesis, and escalation summary drafting. Authentication, RBAC, order/refund/ticket lookups, return-window math (`policy.py`), and identifier validation (`validate_agent_reply`) are **100% deterministic**.
 
 ---
 
-## 3. RAG Pipeline: Ingestion, Hybrid Search, Reranking & Citations
+## 2. LLM Gateway (`backend/app/llm/`)
 
-### Diagram 5: RAG Pipeline
-
-```mermaid
-flowchart LR
-    subgraph Offline["Document Ingestion"]
-        D1["Upload Policy / Catalog Doc"] --> D2["Clean and Chunk (400-500 tokens, 50 overlap)"]
-        D2 --> D3["Generate tsvector (PostgreSQL)"]
-        D2 --> D4["Generate Embeddings (gemini-embedding-001)"]
-        D3 --> DB[("PostgreSQL + pgvector")]
-        D4 --> DB
-    end
-    subgraph Online["Query-Time Retrieval"]
-        Q1["Customer Query"] --> Q2["Embed Query (or BM25 fallback)"]
-        Q1 --> Q3["Full-Text Search (tsvector)"]
-        Q2 --> Q4["Vector Search (pgvector cosine)"]
-        Q3 --> Q5["Reciprocal Rank Fusion (Top 15)"]
-        Q4 --> Q5
-        Q5 --> Q6["CPU Cross-Encoder Reranker (Top 4)"]
-        Q6 --> Q7["LLM Synthesis with Source Citations"]
-    end
-```
-
-| Component | Why It Is Required | When NOT to Use It |
-|---|---|---|
-| **Document Ingestion & Chunking** | Splits long policies into focused ~400–500 token passages with metadata (`doc_type`, `title`, `section`). | Do not embed raw uncleaned HTML or entire 20-page PDFs as single chunks. |
-| **Embedding Generation (`gemini-embedding-001`)** | Captures semantic similarity (*"send back my shoes"* <-> *"footwear return policy"*). | Do not re-embed unchanged documents on every startup; skip if query is purely an order ID lookup. |
-| **Hybrid Search (Full-Text + `pgvector`)** | Combines exact keyword/SKU matching (`tsvector`) with semantic vector search (`pgvector`) via RRF. | Do not use vector-only search when exact SKUs or order codes matter. |
-| **Cross-Encoder Reranking** | Re-scores top 15 hybrid candidates jointly with the query on CPU to boost Precision@4. | Do not run cross-encoder over the entire corpus (too slow on CPU) or on simple cached FAQs. |
-| **Source Citations** | Attaches `[doc_title, chunk_id]` to policy/product answers for transparency and auditability. | Do not invent citations; only return chunk IDs actually retrieved. |
+- **Primary Provider:** Google Gemini Free API (`gemini-3.1-flash-lite`, `4.0s` timeout).
+- **Fallback Provider:** OpenRouter free models (`openrouter/free`, `6.0s` timeout, `max_tokens=256`, reasoning disabled). Paid OpenRouter models are rejected by Pydantic config validation (`validate_openrouter_free_model`).
+- **Total Request Budget:** `10.0s` (`LLM_TOTAL_TIMEOUT_SECONDS`).
+- **PII Sanitization (`sanitizer.py`):** Redacts emails, phone numbers, bearer tokens, and secrets before outbound provider calls.
+- **Prompt Versioning & Telemetry:** Every LLM call is logged to `ai_execution_logs` (`support-intent-v2`, `support-rag-v1`, `support-escalation-v1`) with provider, model, latency, token counts, fallback flag, and validation status.
 
 ---
 
-## 4. Controlled Agentic Workflow (LangGraph), Tool Calling & Memory
+## 3. Controlled Agent Workflow (`backend/app/agent/`)
 
-### Diagram 6: AI Agent Workflow (LangGraph)
-
-```mermaid
-stateDiagram-v2
-    [*] --> PreCheck
-    PreCheck --> Escalate: "Hard trigger (complaint/damaged/human req)"
-    PreCheck --> CacheReply: "Static FAQ cache hit"
-    PreCheck --> ClassifyIntent: "Needs NLU"
-    ClassifyIntent --> Escalate: "High risk / refund approval / low confidence"
-    ClassifyIntent --> DeterministicTools: "Order, Refund, or Return Check"
-    ClassifyIntent --> HybridRAG: "Policy, Delivery, or Product Info"
-    DeterministicTools --> SynthesizeReply
-    HybridRAG --> SynthesizeReply
-    SynthesizeReply --> OutputValidator
-    OutputValidator --> Escalate: "Validation failed"
-    OutputValidator --> DeliverReply: "Validation passed"
-    CacheReply --> [*]
-    DeliverReply --> [*]
-    Escalate --> [*]
-```
-
-| Component | Why It Is Required | When NOT to Use It |
-|---|---|---|
-| **Intent Classification** | Routes queries into the 7 business categories and flags complaints/refund-approval attempts. | Do not use LLM classification when a deterministic button/command or exact FAQ cache matches. |
-| **LangGraph Workflows** | Provides an explicit, inspectable state machine with deterministic conditional edges and bounded execution. | Do not build an unbounded ReAct loop that can call tools indefinitely. |
-| **Tool Calling** | Lets the workflow invoke read-only, user-scoped Python functions (`get_order`, `get_refund`, `check_return_eligibility`). | **Never** expose refund-approval, DB-write, or cross-user SQL tools to the LLM. |
-| **Conversation Memory** | Retains the last ~6 turns from PostgreSQL `messages` so follow-ups (*"What about the shoes in that order?"*) work. | Do not pass unlimited history (bloats tokens and leaks stale context). |
+1. **Meaningless-Input Guard (`_is_meaningless_input`):** Empty, whitespace-only, or punctuation/symbol-only inputs (e.g., `"\\"`, `"???"`) return a polite prompt without invoking LLM, RAG, or ticket creation, while preserving valid short messages (`"hi"`, `"agent"`) and Unicode multilingual queries (e.g., Telugu).
+2. **Entity Extraction (`entities.py`):** Extracts `ORD-*`, `REF-*`, `TKT-*`, and damage keywords from the current message with reverse-chronological conversation history fallback.
+3. **Intent Classification:** `classify_customer_message` (`support-intent-v2`) classifies into `order_tracking`, `refund_status`, `ticket_status`, `return_policy`, `delivery_info`, `product_info`, `complaint_or_damage`, or `other`, with deterministic `_heuristic_intent` fallback when AI is disabled or unavailable.
+4. **Routing & Stale-Context Guards:**
+   - Human-agent requests, refund authorization requests, and damage/complaint queries escalate immediately.
+   - `ticket_status` queries route to `tool_check_ticket`; stale/failed historical `TKT-*` references trigger a ticket-number clarification prompt rather than repeating not-found errors.
+   - General policy questions (`"What is your return policy?"`) route to RAG even after an order or ticket was discussed; order-specific return checks route to `tool_check_return_eligibility`.
+5. **Anti-Fabrication Output Validator (`validate_agent_reply`):** Blocks any `ORD-*`, `REF-*`, or `TKT-*` identifier in the assistant reply not present in DB/tool-verified allowlists.
 
 ---
 
-## 5. Human-in-the-Loop, Guardrails & Response Validation
+## 4. Hybrid RAG Pipeline (`backend/app/rag/`)
 
-| Component | Why It Is Required | When NOT to Use It |
-|---|---|---|
-| **Human-in-the-Loop (HITL)** | Required by business rules for complaints, damaged items, refund approvals, and unresolved queries. | Do not force human review for simple verified tracking or static FAQ answers. |
-| **Guardrails (Input & Tool Boundaries)** | Blocks prompt injection attempts to trigger unauthorized actions and enforces mandatory auth before DB access. | Never treat prompt instructions as a substitute for backend RBAC. |
-| **Hallucination Prevention & Deterministic Output Validation** | Grounding reduces hallucinations, and a deterministic Python validator verifies `order_id`, monetary amounts, delivery dates, and refund status against DB records before delivery. | Do not skip output validation on transactional replies; if validation fails, block and escalate. |
+1. **Ingestion (`ingest_document`):** Cleans text, computes SHA-256 content hash for deduplication, versions documents, splits into `300`-token chunks with `50`-token overlap, and stores PostgreSQL `tsvector` + `768`-dim `pgvector` embeddings (`gemini-embedding-001` or offline `DeterministicHashEmbeddingProvider`).
+2. **Hybrid Retrieval & Reranking (`retrieve_chunks`, `rerank_candidates`):** Combines semantic cosine similarity (`0.70`), PostgreSQL FTS `ts_rank_cd` (`0.15`), and query-term lexical overlap (`0.15`) with stop-word and subject filtering (`rag_min_relevance_score=0.15`).
+3. **Citation Precision (`format_citations`):** Filters citations to `>= 0.85 * top_score` and removes near-duplicate chunks (`_content_similarity >= 0.60`), preserving multiple citations only when genuinely distinct supporting sources are needed.
+4. **Grounded Synthesis (`synthesize_grounded_answer`):** Frames retrieved excerpts as **untrusted reference data**, preserves exact policy figures, sets `supported=false` (escalating honestly) when evidence is insufficient, and falls back to extractive sentence selection if LLM providers are unavailable.
+
+---
+
+## 5. Prompt Injection Mitigations & Honest Limitations
+
+- Prompt injection cannot be eliminated completely in external LLMs; SupportIQ mitigates risk via untrusted-data system framing, zero LLM authority to authorize refunds or access unowned records, owner-scoped SQLAlchemy queries, and deterministic `validate_agent_reply` checks.
+- Structured escalation summaries (`support-escalation-v1` + `build_ai_summary` fallback) separate `Customer Issue (Claimed)` from `Verified References` and `Verified Findings`, and filter `verified_references` strictly against tool-verified IDs.

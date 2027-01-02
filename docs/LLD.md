@@ -1,135 +1,82 @@
 # SupportIQ — Low-Level System Design (LLD)
 
-> **Project:** SupportIQ — Agentic AI Customer Support Platform  
+> **Project:** SupportIQ — Agentic AI Customer Support Platform
 > **Related Docs:** [HLD.md](./HLD.md) | [DATABASE_DESIGN.md](./DATABASE_DESIGN.md) | [API_CONTRACTS.md](./API_CONTRACTS.md) | [AI_ARCHITECTURE.md](./AI_ARCHITECTURE.md)
 
 ---
 
-## 1. Module Responsibilities (Backend `app/` Layout)
+## 1. Actual Repository Layout
 
 ```text
 backend/app/
-├── core/           # Config (Pydantic Settings), security (JWT/hashing), logging, exceptions
-├── db/             # SQLAlchemy async engine, session dependency, Alembic base
-├── models/         # SQLAlchemy ORM models (16 tables)
-├── schemas/        # Pydantic v2 request/response DTOs
-├── repositories/   # Data-access layer (scoped by user_id where applicable)
-├── services/       # Deterministic business logic (orders, refunds, return_rules, tickets, audit)
-├── ai/             # LLM gateway, prompt registry, RAG (chunker, embedder, hybrid, reranker), LangGraph, guardrails
-├── api/v1/         # FastAPI routers (auth, chat, orders, refunds, tickets, kb, eval, health)
-└── eval/           # Evaluation runner & RAG/AI metric calculators
+├── main.py                 # FastAPI app factory, CORS, middleware, rate limiters, /metrics
+├── api/
+│   ├── health.py           # Root /health and /health/ready
+│   └── v1/
+│       ├── router.py       # /api/v1 router aggregation
+│       ├── health.py       # /api/v1/health and /api/v1/health/ready
+│       ├── auth.py         # /register, /login, /me + get_current_user
+│       ├── business.py     # /orders, /refunds, /tickets + row-locked replies/resolve
+│       ├── conversations.py# /conversations, /messages (AI chat), /feedback
+│       ├── knowledge.py    # /knowledge/documents, /reindex, /search
+│       └── admin.py        # /admin/analytics, /users, /ai-logs
+├── core/                   # config.py, security.py, permissions.py, rate_limit.py, metrics.py, logging.py, exceptions.py, middleware.py
+├── db/                     # base.py, session.py (async engine + pool)
+├── dependencies/           # authorization.py (require_roles, owner-scoped resource deps)
+├── models/                 # audit.py, commerce.py, conversation.py, knowledge.py, user.py (16 tables)
+├── schemas/                # auth.py, business.py, conversation.py, error.py, health.py, knowledge.py
+├── services/               # auth_service.py, authorization_service.py, audit_service.py, escalation_service.py, policy.py
+├── agent/                  # entities.py, tools.py, workflow.py
+├── rag/                    # chunker.py, corpus.py, embeddings.py, service.py
+├── llm/                    # gateway.py, sanitizer.py, service.py, providers/{gemini.py, openrouter.py}
+└── seeding/                # config.py, runner.py, validators.py, users.py, products.py, orders.py, refunds.py, conversations.py, tickets.py, feedback.py
+
+frontend/src/
+├── App.tsx                 # Route definitions wrapped in AuthProvider
+├── context/AuthContext.tsx # Explicit session states (initializing, authenticated, unauthenticated, unavailable)
+├── components/
+│   ├── AppShell.tsx        # Shared header + sign out
+│   └── ProtectedRoute.tsx  # Role gate + outage-safe Retry Session / Sign Out UI
+├── lib/
+│   ├── api.ts              # Typed ApiError, 401 handler, network/5xx preservation
+│   └── types.ts            # TypeScript API contracts
+└── pages/
+    ├── LoginPage.tsx, RegisterPage.tsx
+    ├── CustomerDashboard.tsx
+    ├── AgentDashboard.tsx
+    └── AdminDashboard.tsx
 ```
 
 ---
 
-## 2. Service Interfaces & Class Responsibilities
+## 2. Authentication & Outage-Safe Session Lifecycle
 
-| Service / Class | Key Methods | Responsibility |
-|---|---|---|
-| `AuthService` | `register()`, `authenticate()`, `create_access_token()`, `get_current_user()` | Password hashing, JWT creation/verification, RBAC role checks. |
-| `OrderService` | `get_user_orders(user_id)`, `get_order_by_id(user_id, order_id)` | Enforces ownership (`user_id`); raises `ResourceNotFoundError` if unowned/missing. |
-| `RefundService` | `get_refund_status(user_id, refund_id)`, `get_settlement_eta(refund)` | Returns verified refund state + deterministic 5–7 business day ETA. |
-| `ReturnEligibilityService` | `check_eligibility(order_item, is_damaged, request_date)` | Applies category overrides (Electronics/Books 7d, Clothing/Footwear 14d, Digital non-returnable, Default 14d) and flags damaged items for human review. |
-| `TicketService` | `create_escalation(...)`, `list_tickets(...)`, `reply_ticket(...)`, `resolve_ticket(...)` | Manages human escalation queue (agent view, reply, resolve). |
-| `LLMGateway` | `generate_text(...)`, `generate_structured(...)`, `embed_text(...)` | Calls Gemini Free API; falls back to OpenRouter `:free` on `429`/`5xx`/timeout; logs `ai_execution_logs`. |
-| `HybridRetriever` | `search(query, top_k=15)` | Runs PostgreSQL `tsvector` + `pgvector` cosine search + RRF fusion. |
-| `CrossEncoderReranker` | `rerank(query, chunks, top_n=4)` | Scores candidate chunks on CPU and returns top citations. |
-| `OutputValidator` | `validate(response_text, grounded_facts)` | Deterministic regex/exact-match verification of `order_id`, monetary amounts, delivery dates, and refund status. |
+1. **Token Issuance (`auth_service.py`):** Passwords are hashed/verified via Argon2id off the event loop (`asyncio.to_thread`). Login issues HS256 JWTs containing `sub`, `exp`, `iat`, `role`, and `jti`.
+2. **Backend Verification (`get_current_user`):** Every protected request decodes the JWT and reloads the `User` and `Role` from PostgreSQL, rejecting inactive users or revoked roles.
+3. **Frontend Session Initialization (`AuthContext.tsx`):**
+   - Cached `localStorage` user data is **never** trusted for authorization; `user` initializes to `null` and `status` starts as `"initializing"` when a token exists.
+   - `GET /api/v1/auth/me` returning `401`/`403` clears `localStorage` and transitions to `"unauthenticated"` -> `/login`.
+   - Network failures or `5xx` responses preserve `supportiq_token` and transition to `"unavailable"`, rendering a dedicated recovery screen with **Retry Session** (protected by `verifyingRef` against concurrent clicks and `authEpochRef` against stale responses after `logout()`).
 
 ---
 
-## 3. Customer Request Lifecycle
+## 3. AI Agent Workflow (`backend/app/agent/workflow.py`)
 
-### Diagram 2: Customer Request Lifecycle
-
-```mermaid
-sequenceDiagram
-    actor C as Customer
-    participant FE as React Frontend
-    participant API as FastAPI + Auth
-    participant LG as LangGraph Agent
-    participant Biz as Deterministic Services/DB
-    participant LLM as LLM Gateway (Gemini/OpenRouter)
-    participant Val as Output Validator
-
-    C->>FE: Sends support message
-    FE->>API: POST /api/v1/chat/messages (Bearer JWT)
-    API->>API: Verify JWT & extract user_id
-    API->>LG: Invoke workflow(user_id, conversation_id, message)
-    LG->>LLM: Classify intent & risk (structured JSON)
-    alt High-Risk (Complaint / Damaged / Refund Approval)
-        LG->>Biz: Create Escalation Ticket + Audit Log
-        LG-->>API: Return escalation confirmation + ticket_id
-    else Order / Refund / Return Check
-        LG->>Biz: Fetch verified DB record (scoped to user_id) + Return Math
-        LG->>LLM: Synthesize grounded reply
-        LG->>Val: Validate IDs, amounts, dates, status
-        alt Validation Fails
-            LG->>Biz: Create Escalation Ticket
-            LG-->>API: Safe fallback + escalation notice
-        else Validation Passes
-            LG-->>API: Verified AI reply + citations
-        end
-    end
-    API-->>FE: 200 OK JSON response
-    FE-->>C: Render reply
-```
+1. **Invalid-Input Guard:** `_is_meaningless_input(message)` rejects empty, whitespace-only, or punctuation/symbol-only inputs (requiring at least one Unicode alphanumeric character) before LLM/RAG/ticket calls, without arbitrary length minimums.
+2. **Entity Extraction (`entities.py`):** Extracts `ORD-*`, `REF-*`, `TKT-*`, and damage keywords from the current message with reverse-chronological history fallback (`resolved_from_history`, `ticket_resolved_from_history`).
+3. **Intent Classification (`llm/service.py`):** Calls `classify_customer_message` (`support-intent-v2`) or falls back to deterministic `_heuristic_intent`.
+4. **Escalation & Tool Routing:**
+   - Explicit human requests, refund approvals, and damage/complaint reports escalate immediately (`escalate=True`).
+   - `ticket_status` routes to `tool_check_ticket`; stale/failed historical `TKT-*` IDs trigger a clarification prompt instead of repeating not-found errors.
+   - `order_tracking`, `refund_status`, and order-specific `return_policy` route to owner-scoped deterministic tools (`tool_track_order`, `tool_check_refund`, `tool_check_return_eligibility` using `policy.return_check`).
+   - General policy/product queries invoke `tool_search_knowledge` + `synthesize_grounded_answer` (`support-rag-v1`) with extractive fallback.
+5. **Output Validation:** `validate_agent_reply` blocks any `ORD-*`, `REF-*`, or `TKT-*` identifier not present in tool-verified allowlists.
 
 ---
 
-## 4. Dependency Injection
+## 4. Ticket Lifecycle, Transactions & Concurrency
 
-FastAPI `Depends()` injects:
-- `get_db() -> AsyncSession` (per-request SQLAlchemy session with automatic rollback on exception).
-- `get_current_user()` / `require_role(["agent", "admin"])` (enforces auth & RBAC before service execution).
-- Singleton/app-state instances for `LLMGateway`, `CrossEncoderReranker`, and `PromptRegistry` so models/clients are not re-initialized per request.
-
----
-
-## 5. Exception Handling & Validation
-
-- **Input Validation:** Pydantic v2 schemas enforce string lengths, enum values, UUID/ID formats, and reject unexpected fields (`extra="forbid"`).
-- **Custom Domain Exceptions:** `AuthenticationError` (401), `AuthorizationError` (403), `ResourceNotFoundError` (404), `RateLimitExceededError` (429), `LLMProviderUnavailableError` (503).
-- **Global Exception Handler:** Maps domain exceptions to a uniform JSON error envelope (`{ "error": { "code", "message", "request_id" } }`) without leaking stack traces.
-
----
-
-## 6. Authentication Workflow
-
-### Diagram 3: Authentication Flow
-
-```mermaid
-flowchart TD
-    A["User Submits Email + Password to /api/v1/auth/login"] --> B["Backend Queries users Table by Email"]
-    B --> C{"User Exists and Password Hash Matches?"}
-    C -- "No" --> D["Log Failed Attempt in audit_logs and Return 401"]
-    C -- "Yes" --> E["Load User Role (customer, agent, admin)"]
-    E --> F["Sign Short-Lived JWT Access Token (sub=user_id, role, exp)"]
-    F --> G["Log Login Success in audit_logs and Return Token"]
-    G --> H["Frontend Stores Token and Attaches Authorization: Bearer Header"]
-    H --> I["Protected Endpoint Validates JWT Signature and Expiry"]
-    I --> J{"Role Permitted and user_id Owns Resource?"}
-    J -- "No" --> K["Return 403 Forbidden (or 404 for unowned order)"]
-    J -- "Yes" --> L["Execute Service Logic"]
-```
-
----
-
-## 7. Agent State Management (LangGraph)
-
-The LangGraph `AgentState` TypedDict/Pydantic model tracks per-turn state:
-- `user_id`, `conversation_id`, `user_message`, `history` (last N turns)
-- `intent`, `risk_flags`, `confidence`
-- `grounded_facts` (dict of verified DB records & return eligibility)
-- `retrieved_chunks` (list of cited RAG chunks)
-- `draft_response`, `validation_passed`, `validation_errors`
-- `escalated`, `ticket_id`, `provider_used`, `fallback_used`
-
----
-
-## 8. Retry, Timeout, Idempotency & Failure Handling
-
-- **Timeouts:** Gemini API timeout = `8.0s`; OpenRouter fallback timeout = `10.0s`.
-- **Retries:** Maximum **1** short retry with jitter on transient network error before failing over to OpenRouter (prevents blowing the 5s latency budget).
-- **Idempotency:** Chat message creation and ticket escalation accept an optional `Idempotency-Key` header (or client `message_uuid`) so accidental double-clicks do not create duplicate tickets or duplicate LLM calls.
-- **Failure Handling:** If both LLM providers fail or `OutputValidator` rejects the response, the system never returns an unverified AI reply—it logs the failure, creates an escalation ticket, and returns a deterministic safe fallback message.
+- **Duplicate Escalation Prevention (`escalation_service.py`):** `create_or_get_escalation_ticket` acquires `SELECT pg_advisory_xact_lock(hashtext(str(conversation.id)))` before checking for existing `open`/`in_progress` tickets, preventing both duplicate tickets and FK lock-upgrade deadlocks under concurrent requests.
+- **Structured Escalation Summary:** Uses `synthesize_escalation_summary` (`support-escalation-v1`) when enabled, or deterministic `build_ai_summary` fallback, producing 6 clearly separated sections (`Customer Issue (Claimed)`, `Verified References`, `Verified Findings`, `Escalation Reason`, `Actions Taken`, `Recommended Next Action`).
+- **Role-Separated Ticket Detail (`business.py`):** `GET /api/v1/tickets/{id}` returns `CustomerTicketDetailResponse` (omitting `ai_summary`) for customers and `TicketDetailResponse` (including `ai_summary`) for agents/admins.
+- **Row-Locked Replies & Resolution (`append_message`):** Acquires `SELECT ... FOR UPDATE` on `Ticket`, rejecting replies to already-resolved tickets with `409 Conflict`. `AgentDashboard` pairs this with a synchronous `submittingRef` guard disabling both reply and resolve buttons while in flight.
